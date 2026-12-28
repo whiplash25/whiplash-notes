@@ -31,6 +31,8 @@
       "index.html",
       "style.css",
       "renderer.js",
+      "media.js",
+      "ui.js",
       "icon.ico",
       "lib/**"
     ]

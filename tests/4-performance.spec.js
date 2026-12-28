@@ -1,5 +1,5 @@
 // Area 4: stress, scale, undo history. Budgets are generous; the measured numbers are printed.
-const { test, expect, text, settle, typeLines, paste, png } = require('./helpers');
+const { test, expect, text, settle, typeLines, paste, png, assetId } = require('./helpers');
 
 const A = 'note_20260101_100000.txt';
 const B = 'note_20260101_110000.txt';
@@ -39,7 +39,8 @@ test('50,000 words with formatting and 5 images: load, type, save', async ({ ws 
   report('typing latency, worst', lat.worst);
   report('serialise on main thread', await page.evaluate(() => { const s = performance.now(); editorToText(); return performance.now() - s; }));
   await settle(page);
-  expect(ws.read(A)).toBe(note + 'typing at the end of a big note');
+  const stored = note.replace(/!\[img\]\([^)]*\)/g, `![](assets/${assetId(Buffer.from(img, 'base64'), 'png')})`);
+  expect(ws.read(A)).toBe(stored + 'typing at the end of a big note');
   expect(lat.median).toBeLessThan(100);
 });
 
@@ -70,7 +71,6 @@ test('Ctrl+Z right after switching notes does not change the note', async ({ ws 
   ws.seed(B, 'second note', 5);
   const page = await ws.launch();
   await page.keyboard.type(' edited');
-  await page.click('#btn-sidebar');
   await page.locator('.note-item', { hasText: 'second' }).click();
   await expect(page.locator('#editor')).toHaveText('second note');
   for (let i = 0; i < 5; i++) await page.keyboard.press('Control+z');
@@ -109,10 +109,10 @@ test('5,000 notes: startup, sidebar and switching', async ({ ws }) => {
   report('normal startup with 5,000 notes', Date.now() - t);
   expect(Date.now() - t).toBeLessThan(5_000);
 
-  t = await page.evaluate(() => { const s = performance.now(); btnSidebar.click(); sidebar.offsetHeight; return performance.now() - s; });
-  report('open sidebar', t);
-  expect(t).toBeLessThan(2000);
-  await expect(page.locator('.note-item')).toHaveCount(5000);
+  t = await page.evaluate(() => { const s = performance.now(); renderSidebar(); sidebar.offsetHeight; return performance.now() - s; });
+  report('build sidebar', t);
+  expect(t).toBeLessThan(1000);
+  await expect(page.locator('.nav-count').first()).toHaveText('5000');
 
   t = Date.now();
   await page.locator('.note-item').nth(1).click();

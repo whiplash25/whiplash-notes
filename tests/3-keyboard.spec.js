@@ -16,9 +16,9 @@ test('Tab indents a paragraph and keeps focus; Shift+Tab undoes it', async ({ ws
   expect(await text(page)).toBe('para');
 });
 
-for (const [name, typed, first, nested] of [
+for (const [name, typed, first, flat, nested = flat] of [
   ['bullet',   '- ',  '- one',     '- two'],
-  ['numbered', '1. ', '1. one',    '2. two'],
+  ['numbered', '1. ', '1. one',    '2. two', '1. two'],      // a sub-list has its own numbers
   ['checklist','[] ', '- [ ] one', '- [ ] two'],
 ]) {
   test(`Tab / Shift+Tab nests and unnests a ${name} item`, async ({ ws }) => {
@@ -28,7 +28,7 @@ for (const [name, typed, first, nested] of [
     expect(await text(page)).toBe(`${first}\n${T}${nested}`);
     await page.keyboard.type('!');           // caret stayed at the end of the item
     await page.keyboard.press('Shift+Tab');
-    expect(await text(page)).toBe(`${first}\n${nested}!`);
+    expect(await text(page)).toBe(`${first}\n${flat}!`);
   });
 }
 
@@ -91,12 +91,23 @@ test('[BUG-21] inserting an item renumbers the rest of a numbered list', async (
   expect(await text(page)).toBe('1. a\n2. new\n3. b');
 });
 
-test('Shift+Enter in a list is a soft break without a new marker', async ({ ws }) => {
+test('Shift+Enter starts a new line one indent deeper, without a marker', async ({ ws }) => {
   const page = await ws.launch();
   await page.keyboard.type('- a');
   await page.keyboard.press('Shift+Enter');
   await page.keyboard.type('more');
-  expect(await text(page)).toBe('- a\nmore');
+  expect(await text(page)).toBe(`- a\n${T}more`);
+  await page.keyboard.press('Enter');        // Enter stays at that level
+  await page.keyboard.type('same');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('deeper');
+  expect(await text(page)).toBe(`- a\n${T}more\n${T}same\n${T}${T}deeper`);
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Delete');
+  await page.keyboard.type('plain');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('in');
+  expect(await text(page)).toBe(`plain\n${T}in`);
 });
 
 test('/python + Enter creates a code block; typing there is saved', async ({ ws }) => {
@@ -186,9 +197,13 @@ test('[BUG-23] ArrowDown moves one line, not out, when another code block follow
 // ── Focus, shortcuts, IME ────────────────────────────────────────────────────
 test('[BUG-24] Escape lets keyboard users leave the editor (Tab is captured)', async ({ ws }) => {
   const page = await ws.launch();
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Tab');
-  expect(await inEditor(page)).toBe(false);
+  for (const typed of ['', 'one', 'two']) {
+    if (typed) await typeLines(page, typed, 'next');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Tab');
+    expect(await inEditor(page)).toBe(false);
+    await page.evaluate(() => editor.focus());
+  }
 });
 
 test('Ctrl+B on a selection toggles bold on and off', async ({ ws }) => {

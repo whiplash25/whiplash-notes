@@ -1,5 +1,5 @@
 // Area 2: disk errors, external tampering, damaged content
-const { test, expect, text, settle, paste, png } = require('./helpers');
+const { test, expect, text, settle, paste, png, assetId } = require('./helpers');
 const fs = require('fs');
 
 const A = 'note_20260101_100000.txt';
@@ -40,13 +40,13 @@ test('[BUG-11] a failed save is retried without needing another keystroke', asyn
   await expect.poll(() => ws.read(A), { timeout: 5000 }).toBe('original plus edits');
 });
 
-test('image paste with a full disk keeps the image on screen and the old file intact', async ({ ws }) => {
+test('image paste with a full disk gives a reason and leaves the note alone', async ({ ws }) => {
   ws.seed(A, 'original');
   const page = await ws.launch();
   await ws.fault('ENOSPC');
   await paste(page, { 'image/png': png(40) });
-  await expect(page.locator('#editor img.note-image')).toHaveCount(1);
-  await settle(page);
+  await expect(page.locator('#status-text')).toContainText('Could not add pasted.png: the disk is full');
+  expect(await text(page)).toBe('original');
   expect(ws.read(A)).toBe('original');
 });
 
@@ -56,10 +56,13 @@ test('a pasted image round-trips through disk byte for byte', async ({ ws }) => 
   await page.keyboard.type('pic: ');
   await paste(page, { 'image/png': data });
   await settle(page);
-  expect(ws.all()).toEqual([`pic: ![img](data:image/png;base64,${data})`]);
+  const bytes = Buffer.from(data, 'base64');
+  const id = assetId(bytes, 'png');
+  expect(ws.all()).toEqual([`pic: \n![](assets/${id})`]);
+  expect(fs.readFileSync(ws.file(`assets/${id}`)).equals(bytes)).toBe(true);
   await ws.kill();
   const again = await ws.launch();
-  expect(await again.locator('img.note-image').evaluate(i => i.decode().then(() => i.naturalWidth))).toBe(40);
+  expect(await again.locator('.media-image img').evaluate(i => i.decode().then(() => i.naturalWidth))).toBe(40);
 });
 
 test('[BUG-12] one unreadable entry does not hide every other note', async ({ ws }) => {
@@ -204,15 +207,14 @@ test('[BUG-13] returning to the window picks up outside edits, additions and del
   ws.seed(A, 'one', 1);
   ws.seed(B, 'two', 5);
   const page = await ws.launch();
-  await page.click('#btn-sidebar');
   fs.writeFileSync(ws.file(A), 'one, edited outside');
   fs.unlinkSync(ws.file(B));
   ws.seed('note_20260101_120000.txt', 'three');
   await page.evaluate(() => refreshFromDisk());
   expect(await text(page)).toBe('one, edited outside');
   await expect(page.locator('.note-item')).toHaveCount(2);
-  await expect(page.locator('#notes-list')).not.toContainText('two');
-  await expect(page.locator('#notes-list')).toContainText('three');
+  await expect(page.locator('#sidebar-scroll')).not.toContainText('two');
+  await expect(page.locator('#sidebar-scroll')).toContainText('three');
 });
 
 test('an image pasted just before switching notes stays with its own note', async ({ ws }) => {
@@ -228,7 +230,7 @@ test('an image pasted just before switching notes stays with its own note', asyn
   }, [data, B]);
   await settle(page);
   expect(ws.read(B)).toBe('other');
-  expect(ws.read(A)).toBe(`with image\n![img](data:image/png;base64,${data})`);
+  expect(ws.read(A)).toBe(`with image\n![](assets/${assetId(Buffer.from(data, 'base64'), 'png')})`);
 });
 
 // Text on disk → editor → text must be identical, or merely editing a note would damage it.
@@ -239,6 +241,7 @@ const STABLE = [
   '```markdown\n# T\n**b** and `code`\n```\nafter',
   '{#ff6b6b|red **bold** {#4dabf7|blue}}', '{#ff6b6b|a \\{brace\\}}', 'plain {brace} and {#nothex|x}', '{#ff6b6b|C:\\}',
   '==rgb(122, 101, 32):hl== and a \\== b', '- a\n        - b\n- [ ] c\n- [x] d\n1. e', '<b>&amp; "quotes"',
+  'a\n**\n**\nb', 'a **b\n\n** c', '**x\n**\n\ny', '~~a\n~~\n```c\nx\n```\n\n\nb',
   '![img](data:x"onerror="alert(1))', '![img](data:image/png;base64,AAAA==) == x',
 ];
 test('every kind of note text survives load + save unchanged', async ({ ws }) => {
@@ -276,4 +279,25 @@ test('notes written by older versions still open correctly', async ({ ws }) => {
   expect(two.text).toBe('```python\na\n```\n```go\nb\n```\nend');
   // typed stars were not escaped: a pair with nothing to match must not vanish
   expect((await load('**#abc!')).text.replace(/\\/g, '')).toBe('**#abc!');
+});
+
+test('a deleted note goes to the Recycle Bin; if that fails, the note stays', async ({ ws }) => {
+  ws.seed(A, 'precious', 1);
+  ws.seed(B, 'other', 5);
+  const page = await ws.launch();
+  await ws.app.evaluate(() => { globalThis.__trashFails = true; });
+  await page.click('#btn-delete');
+  await expect(page.locator('#confirm-text')).toContainText('moved to the Recycle Bin');
+  await page.click('#confirm-ok');
+  await expect(page.locator('#status-text')).toHaveText('Could not delete: it could not be moved to the Recycle Bin');
+  expect(ws.read(A)).toBe('precious');
+  await page.keyboard.type('!');                               // and it can still be edited
+  await settle(page);
+  expect(ws.read(A)).toBe('precious!');
+  await ws.app.evaluate(() => { globalThis.__trashFails = false; });
+  await page.click('#btn-delete');
+  await page.click('#confirm-ok');
+  await expect(page.locator('#editor')).toHaveText('other');
+  expect(ws.list()).toEqual([B]);
+  expect(fs.readFileSync(require('path').join(ws.root, 'trash', A), 'utf8')).toBe('precious!');
 });

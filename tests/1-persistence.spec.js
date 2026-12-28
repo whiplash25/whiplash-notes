@@ -52,7 +52,6 @@ test('a truncated or garbage note does not stop the others from loading', async 
   ws.seed(A, 'healthy note', 5);
   ws.seed(B, '**unclosed ```python\n{#ff0000|broken ==\u0000\uFFFD', 1);
   const page = await ws.launch();
-  await page.click('#btn-sidebar');
   await expect(page.locator('.note-item')).toHaveCount(2);
   await page.locator('.note-item', { hasText: 'healthy' }).click();
   expect(await text(page)).toBe('healthy note');
@@ -110,7 +109,6 @@ test('[BUG-06] two overlapping saves of a new note do not duplicate it', async (
   await page.evaluate(async () => {         // e.g. autosave still writing when Ctrl+N flushes
     await Promise.all([flushCurrentNote(), flushCurrentNote()]);
   });
-  await page.click('#btn-sidebar');
   await expect(page.locator('.note-item', { hasText: 'only once' })).toHaveCount(1);
 });
 
@@ -133,7 +131,6 @@ test('[BUG-08] Ctrl+Z does not restore a code block into a different note', asyn
   ws.seed(B, 'note B', 5);
   const page = await ws.launch();
   await page.click('.code-delete-btn');
-  await page.click('#btn-sidebar');
   await page.locator('.note-item', { hasText: 'note B' }).click();
   await page.click('#editor');
   await page.keyboard.press('Control+z');
@@ -173,7 +170,6 @@ test('[BUG-10] caret and scroll position are restored when a note is reopened', 
   ws.seed(B, 'other', 5);
   const page = await ws.launch();
   await page.evaluate(() => { editor.scrollTop = 900; });
-  await page.click('#btn-sidebar');
   await page.locator('.note-item', { hasText: 'other' }).click();
   await page.locator('.note-item', { hasText: 'line 0' }).click();
   await page.waitForTimeout(100);
@@ -187,11 +183,11 @@ test('[BUG-08] a deleted code block comes back in order: newer edits are undone 
   await page.click('.code-delete-btn');
   await page.keyboard.type('Z');
   await page.keyboard.press('Control+z');
-  expect(await text(page)).toBe('a\n\nb');
+  expect(await text(page)).toBe('a\nb');
   await page.keyboard.press('Control+z');
   expect(await text(page)).toBe(note);
   await page.keyboard.press('Control+y');
-  expect(await text(page)).toBe('a\n\nb');
+  expect(await text(page)).toBe('a\nb');
   await page.keyboard.press('Control+z');
   await page.locator('.code-textarea').press('End');
   await page.keyboard.press('Tab');          // handlers must not be attached twice

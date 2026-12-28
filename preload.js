@@ -13,6 +13,17 @@ contextBridge.exposeInMainWorld('notesAPI', {
   loadAll:          ()                  => ipcRenderer.invoke('notes:loadAll'),
   refresh:          known               => ipcRenderer.invoke('notes:refresh', known),
 
+  // Notebooks, pinned notes, export
+  saveMeta:         meta                => ipcRenderer.invoke('meta:save', meta),
+  exportWorkspace:  ()                  => ipcRenderer.invoke('workspace:export'),
+
+  // Media files: id = "<hash>.<ext>", stored in the notes folder under assets/
+  assetsBase:       ipcRenderer.sendSync('assets:base'),
+  assetSave:        (name, data)        => ipcRenderer.invoke('assets:save', { name, data }),
+  assetStat:        ids                 => ipcRenderer.invoke('assets:stat', ids),
+  assetSaveCopy:    (id, name)          => ipcRenderer.invoke('assets:saveCopy', { id, name }),
+  assetPreview:     (id, name)          => ipcRenderer.invoke('assets:preview', { id, name }),
+
   // Window control
   toggleAlwaysOnTop: ()                 => ipcRenderer.invoke('window:toggleAlwaysOnTop'),
   isAlwaysOnTop:     ()                 => ipcRenderer.invoke('window:isAlwaysOnTop'),
