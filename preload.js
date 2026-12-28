@@ -6,9 +6,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('notesAPI', {
   // File operations
-  save:             (filename, content) => ipcRenderer.invoke('notes:save', { filename, content }),
-  delete:           (filename)          => ipcRenderer.invoke('notes:delete', filename),
+  // note = { filename, content, base }; result = { ok, rev, conflict } or { ok: false, code, message }
+  save:             note                => ipcRenderer.invoke('notes:save', note),
+  saveSync:         note                => ipcRenderer.sendSync('notes:saveSync', note),
+  delete:           filename            => ipcRenderer.invoke('notes:delete', filename),
   loadAll:          ()                  => ipcRenderer.invoke('notes:loadAll'),
+  refresh:          known               => ipcRenderer.invoke('notes:refresh', known),
 
   // Window control
   toggleAlwaysOnTop: ()                 => ipcRenderer.invoke('window:toggleAlwaysOnTop'),

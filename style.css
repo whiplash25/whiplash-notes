@@ -466,10 +466,11 @@ span.user-highlight {
 #status-text.aot-on          { color: var(--secondary); }
 #status-text.aot-on:hover    { background: rgba(255,255,255,0.06); color: var(--secondary); }
 #status-text.aot-off         { color: var(--text-dim); }
+#status-text.save-error      { color: var(--error); font-weight: 600; }
 
 /* ── Code blocks ─────────────────────────────────────────────────────────────  */
 
-.code-block {
+div.code-block {
   display:       block;
   margin:        10px 0;
   border-radius: 8px;
