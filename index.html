@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!-- Notes are data: nothing inside one may run as script or load from the network. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'" />
-  <title>Notes</title>
+        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data:; media-src file:; font-src 'self'" />
+  <title>Otter</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="lib/prism-catppuccin-mocha.css" />
 </head>
@@ -14,140 +14,123 @@
 
   <div id="app">
 
-    <!-- ── Toolbar (also serves as drag handle) ─────────────────────────────── -->
-    <div id="toolbar">
-
-      <!-- Left: new + delete -->
-      <div class="toolbar-cluster" id="cluster-actions">
-        <button id="btn-new"    class="icon-btn" title="New note (Ctrl+N)">
-          <span aria-hidden="true">+</span>
+    <!-- ── Navigation: pinned notes, notebooks, tags and the note list ─────── -->
+    <nav id="sidebar" aria-label="Notes">
+      <div id="sidebar-top">
+        <button id="btn-palette" title="Search and commands (Ctrl+K)">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.500"/><path d="M10.500 10.500 14 14"/></svg>
+          <span>Search</span><kbd>Ctrl K</kbd>
         </button>
-        <button id="btn-delete" class="icon-btn" title="Delete current note">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
-               stroke="currentColor" stroke-width="2.2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline points="3 6 5 6 21 6"/>
-            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-            <path d="M10 11v6M14 11v6M9 6V4h6v2"/>
-          </svg>
+        <button id="btn-new" class="icon-btn" title="New note (Ctrl+N)" aria-label="New note">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
         </button>
       </div>
-
-      <!-- Centre: B / I / U / S pill -->
-      <div class="toolbar-cluster" id="cluster-format">
-        <button class="fmt-btn" data-cmd="bold"          title="Bold (Ctrl+B)"><b>B</b></button>
-        <button class="fmt-btn" data-cmd="italic"        title="Italic (Ctrl+I)"><i>I</i></button>
-        <button class="fmt-btn" data-cmd="underline"     title="Underline (Ctrl+U)"><u>U</u></button>
-        <button class="fmt-btn" data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
-        <span class="fmt-divider" aria-hidden="true"></span>
-        <button class="list-btn" data-list="bullet" title="Bullet list (Ctrl+Shift+8)">•</button>
-        <button class="list-btn" data-list="number" title="Numbered list (Ctrl+Shift+7)">1.</button>
-        <button class="list-btn" data-list="check"  title="Checklist (Ctrl+Shift+9)">☐</button>
-      </div>
-
-      <!-- Right: text color + font size + search + sidebar toggle + close -->
-      <div class="toolbar-cluster" id="cluster-right">
-        <button id="btn-color" class="color-btn" title="Text color" aria-haspopup="true">
-          <span class="color-btn-a">A</span><span id="color-swatch-bar"></span>
-        </button>
-        <input id="font-size" type="number" value="14" min="8" max="72"
-               title="Font size" aria-label="Font size" />
-        <button id="btn-search" class="icon-btn" title="Find in note (Ctrl+F)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"
-               stroke="currentColor" stroke-width="2.2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8"/>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-          </svg>
-        </button>
-        <button id="btn-sidebar" class="icon-btn" title="Toggle notes list">
-          <svg width="14" height="12" viewBox="0 0 14 12" fill="none"
-               stroke="currentColor" stroke-width="2"
-               stroke-linecap="round" aria-hidden="true">
-            <line x1="1" y1="1"  x2="13" y2="1"/>
-            <line x1="1" y1="6"  x2="13" y2="6"/>
-            <line x1="1" y1="11" x2="13" y2="11"/>
-          </svg>
-        </button>
-        <button id="btn-minimize" class="icon-btn" title="Minimize">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
-               stroke="currentColor" stroke-width="1.8"
-               stroke-linecap="round" aria-hidden="true">
-            <line x1="2" y1="6" x2="10" y2="6"/>
-          </svg>
-        </button>
-        <button id="btn-maximize" class="icon-btn" title="Maximize">
-          <svg width="11" height="11" viewBox="0 0 11 11" fill="none"
-               stroke="currentColor" stroke-width="1.4"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="8" height="8" rx="1.5"/>
-          </svg>
-        </button>
-        <button id="btn-close" class="icon-btn close-btn" title="Close window">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
-               stroke="currentColor" stroke-width="1.8"
-               stroke-linecap="round" aria-hidden="true">
-            <line x1="2" y1="2" x2="10" y2="10"/>
-            <line x1="10" y1="2" x2="2" y2="10"/>
-          </svg>
+      <div id="sidebar-scroll"><!-- filled by ui.js --></div>
+      <div id="sidebar-foot">
+        <button id="btn-font" class="icon-btn" title="Note typeface" aria-label="Note typeface" aria-haspopup="true">Aa</button>
+        <button id="btn-theme" class="icon-btn" title="Switch between light and dark" aria-label="Switch theme">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.500"/><path d="M8 2.500a5.500 5.500 0 0 1 0 11z" fill="currentColor" stroke="none"/></svg>
         </button>
       </div>
+    </nav>
 
-    </div><!-- /toolbar -->
+    <main id="canvas">
 
-    <!-- ── Text color palette — hidden until #btn-color is clicked ────────────── -->
-    <div id="color-popover" aria-hidden="true">
-      <button class="color-sw" data-color="#ff6b6b" title="Red"    style="background:#ff6b6b"></button>
-      <button class="color-sw" data-color="#ffa94d" title="Orange" style="background:#ffa94d"></button>
-      <button class="color-sw" data-color="#ffd43b" title="Yellow" style="background:#ffd43b"></button>
-      <button class="color-sw" data-color="#69db7c" title="Green"  style="background:#69db7c"></button>
-      <button class="color-sw" data-color="#4dabf7" title="Blue"   style="background:#4dabf7"></button>
-      <button class="color-sw" data-color="#b197fc" title="Purple" style="background:#b197fc"></button>
-      <button class="color-sw" data-color="#f783ac" title="Pink"   style="background:#f783ac"></button>
-      <button class="color-sw color-sw-clear" data-color="" title="Default color">✕</button>
-      <input id="color-custom" type="color" value="#ff6b6b" title="Custom color" aria-label="Custom color" />
-    </div>
+      <!-- Window bar: the whole strip drags the window -->
+      <header id="topbar">
+        <button id="btn-sidebar" class="icon-btn" title="Show or hide the sidebar (Ctrl+\)" aria-label="Sidebar">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6.500 3v10"/></svg>
+        </button>
+        <div id="tab-bar"><!-- filled by renderer.js --></div>
+        <button id="btn-search" class="icon-btn quiet" title="Find in note (Ctrl+F)" aria-label="Find in note">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.500"/><path d="M10.500 10.500 14 14"/></svg>
+        </button>
+        <button id="btn-delete" class="icon-btn quiet" title="Delete this note" aria-label="Delete this note">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.500h10M6.500 4.500V3h3v1.500M4.500 4.500l.500 8.500h6l.500-8.500"/></svg>
+        </button>
+        <button id="btn-float" class="icon-btn" title="Always on top (Ctrl+Alt+T)" aria-label="Always on top" aria-pressed="false">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h4l-.500 4.500L12 9H4l2.500-2.500zM8 9v5"/></svg>
+        </button>
+        <span id="window-buttons">
+          <button id="btn-minimize" class="icon-btn" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h8"/></svg></button>
+          <button id="btn-maximize" class="icon-btn" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.500"/></svg></button>
+          <button id="btn-close"    class="icon-btn close-btn" title="Close window" aria-label="Close window"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.500 4.500 7 7m0-7-7 7"/></svg></button>
+        </span>
+      </header>
 
-    <!-- ── Search bar — hidden until Ctrl+F or 🔍 clicked ───────────────────── -->
-    <div id="search-bar">
-      <input id="search-input" type="text" placeholder="Find in note…"
-             autocomplete="off" spellcheck="false" aria-label="Search" />
-      <span id="search-count"></span>
-      <button id="search-prev" class="search-nav-btn" title="Previous match (Shift+Enter)">↑</button>
-      <button id="search-next" class="search-nav-btn" title="Next match (Enter)">↓</button>
-      <button id="search-close" class="search-nav-btn" title="Close (Escape)">×</button>
-    </div>
-
-    <!-- ── Main area (editor + sidebar side by side) ──────────────────────── -->
-    <div id="main-area">
+      <!-- Find in note: hidden until Ctrl+F -->
+      <div id="search-bar">
+        <input id="search-input" type="text" placeholder="Find in note…"
+               autocomplete="off" spellcheck="false" aria-label="Find in note" />
+        <span id="search-count"></span>
+        <button id="search-prev" class="search-nav-btn" title="Previous match (Shift+Enter)">↑</button>
+        <button id="search-next" class="search-nav-btn" title="Next match (Enter)">↓</button>
+        <button id="search-close" class="search-nav-btn" title="Close (Escape)">×</button>
+      </div>
 
       <div id="editor"
            contenteditable="true"
            spellcheck="true"
-           data-placeholder="Start typing…"
+           data-placeholder="Write something, or press / for commands"
            role="textbox"
            aria-multiline="true"
            aria-label="Note editor"></div>
 
-      <!-- Sidebar — hidden by default, toggled with #btn-sidebar -->
-      <div id="sidebar">
-        <div id="sidebar-header">All Notes</div>
-        <div id="notes-list">
-          <!-- Populated by renderer.js -->
-        </div>
+      <div id="status-pill">
+        <span id="word-count"></span>
+        <span id="status-text" role="status" tabindex="-1">Saved</span>
       </div>
+    </main>
 
-    </div><!-- /main-area -->
-
-    <!-- ── Tab bar — shows opened notes ──────────────────────────────────── -->
-    <div id="tab-bar">
-      <!-- Populated by renderer.js -->
+    <!-- ── Appears above selected text ─────────────────────────────────────── -->
+    <div id="format-popover" class="floating" role="toolbar" aria-label="Formatting">
+      <button class="fmt-btn" data-cmd="bold"          title="Bold (Ctrl+B)"><b>B</b></button>
+      <button class="fmt-btn" data-cmd="italic"        title="Italic (Ctrl+I)"><i>I</i></button>
+      <button class="fmt-btn" data-cmd="underline"     title="Underline (Ctrl+U)"><u>U</u></button>
+      <button class="fmt-btn" data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
+      <span class="fmt-divider" aria-hidden="true"></span>
+      <button class="block-btn" data-block="h1" title="Heading 1">H1</button>
+      <button class="block-btn" data-block="h2" title="Heading 2">H2</button>
+      <button class="block-btn" data-block="blockquote" title="Quote">❝</button>
+      <span class="fmt-divider" aria-hidden="true"></span>
+      <button id="btn-color" class="color-btn" title="Color and highlight" aria-haspopup="true">
+        <span class="color-btn-a">A</span><span id="color-swatch-bar"></span>
+      </button>
+      <div id="color-popover" class="floating" aria-hidden="true">
+        <span class="swatch-label">Text</span>
+        <button class="color-sw" data-color="#ff6b6b" title="Red" style="background:#ff6b6b"></button>
+        <button class="color-sw" data-color="#ffa94d" title="Orange" style="background:#ffa94d"></button>
+        <button class="color-sw" data-color="#ffd43b" title="Yellow" style="background:#ffd43b"></button>
+        <button class="color-sw" data-color="#69db7c" title="Green" style="background:#69db7c"></button>
+        <button class="color-sw" data-color="#4dabf7" title="Blue" style="background:#4dabf7"></button>
+        <button class="color-sw" data-color="#b197fc" title="Purple" style="background:#b197fc"></button>
+        <button class="color-sw" data-color="#f783ac" title="Pink" style="background:#f783ac"></button>
+        <button class="color-sw color-sw-clear" data-color="" title="Default color">✕</button>
+        <input id="color-custom" type="color" value="#ff6b6b" title="Custom color" aria-label="Custom color" />
+        <span class="swatch-label">Highlight</span>
+        <button class="ctx-hl-btn" data-color="#7a6520" title="Yellow" style="background:#7a6520"></button>
+        <button class="ctx-hl-btn" data-color="#8c3a2a" title="Red" style="background:#8c3a2a"></button>
+        <button class="ctx-hl-btn" data-color="#2e6b3a" title="Green" style="background:#2e6b3a"></button>
+        <button class="ctx-hl-btn" data-color="#2a5580" title="Blue" style="background:#2a5580"></button>
+        <button class="ctx-hl-btn" data-color="#6b3a80" title="Purple" style="background:#6b3a80"></button>
+        <button class="ctx-hl-btn ctx-hl-clear" data-color="" title="Remove highlight">✕</button>
+      </div>
     </div>
 
-    <!-- ── Status bar ─────────────────────────────────────────────────────── -->
-    <div id="status-bar">
-      <span id="status-text" title="Click or press Ctrl+Alt+T to toggle Always on Top">○ Floating off</span>
+    <!-- ── "/" menu at the caret, and small pop-up menus ───────────────────── -->
+    <div id="slash-menu" class="floating menu" role="listbox" aria-label="Insert"></div>
+    <div id="popup-menu" class="floating menu" role="menu"></div>
+
+    <!-- ── Command palette (Ctrl+K) ────────────────────────────────────────── -->
+    <div id="palette" aria-hidden="true">
+      <div id="palette-box" class="floating" role="dialog" aria-label="Search and commands">
+        <input id="palette-input" type="text" placeholder="Search notes or type a command…"
+               autocomplete="off" spellcheck="false" aria-controls="palette-list" />
+        <div id="palette-list" role="listbox"></div>
+      </div>
     </div>
+
+    <div id="lightbox" tabindex="-1" role="dialog" aria-label="Image"><img alt=""><p></p></div>
 
     <!-- ── Delete confirmation ─────────────────────────────────────────────── -->
     <div id="confirm-overlay" aria-hidden="true">
@@ -209,5 +192,7 @@
 
   <script src="lib/prism-bundle.js"></script>
   <script src="renderer.js"></script>
+  <script src="media.js"></script>
+  <script src="ui.js"></script>
 </body>
 </html>

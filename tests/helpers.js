@@ -15,6 +15,10 @@ class Workspace {
     this.root  = fs.mkdtempSync(path.join(os.tmpdir(), 'otter-test-'));
     this.notes = path.join(this.root, 'Documents', 'WhiplashNotes');
     fs.mkdirSync(this.notes, { recursive: true });
+    // A wide window, so the sidebar is open. (A first run starts compact: see 6-interface.)
+    fs.mkdirSync(path.join(this.root, 'userData'));
+    fs.writeFileSync(path.join(this.root, 'userData', 'window-state.json'),
+      JSON.stringify({ x: 60, y: 40, width: 1080, height: 720 }));
   }
   file(name) { return path.join(this.notes, name); }
   /** ageMin: how many minutes ago the note was last modified (smaller = opened first). */
@@ -103,6 +107,10 @@ const paste = (page, data) => page.evaluate(d => {
   editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
 }, data);
 
+/** The name Otter gives a media file: assets/<this>. */
+const assetId = (bytes, ext) =>
+  require('crypto').createHash('sha256').update(bytes).digest('hex').slice(0, 32) + '.' + ext;
+
 /** Valid PNG filled with noise (incompressible, so its size is realistic). Returns base64. */
 function png(size) {
   const crc = b => { const o = Buffer.alloc(4); o.writeUInt32BE(zlib.crc32(b)); return o; };
@@ -121,4 +129,4 @@ function png(size) {
   ]).toString('base64');
 }
 
-module.exports = { test, expect: base.expect, text, settle, inEditor, typeLines, paste, png };
+module.exports = { test, expect: base.expect, text, settle, inEditor, typeLines, paste, png, assetId };

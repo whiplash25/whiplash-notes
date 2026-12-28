@@ -1,24 +1,14 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  renderer.js  –  All editor logic
+//  renderer.js  –  Editor core: note text ⇄ DOM, saving, tabs, find, lists, formatting
 //
-//  Features:
-//    • Save as plain .txt (markdown-lite + code fences for code blocks)
-//    • Load most recent note on startup
-//    • 400ms debounced auto-save
-//    • Sidebar listing all notes — click to switch
-//    • Always-on-top toggle via status bar click
-//    • B/I/U/S formatting + Ctrl+B/I/U/N shortcuts
-//    • New note (+) and delete (🗑) with correct sidebar updates
-//    • Find in note — Ctrl+F, TreeWalker highlights, Prev/Next navigation
-//    • Dynamic Syntax Highlighting — type /language then Enter or Space
-//      to insert a highlighted code block (powered by lib/prism-bundle.js)
+//  Loaded first; media.js (images / audio / files) and ui.js (sidebar, command palette,
+//  slash menu, theme) build on it and share its top-level names. ui.js starts the app.
 // ─────────────────────────────────────────────────────────────────────────────
 
 'use strict';
 
 // ── Element refs ──────────────────────────────────────────────────────────────
 const editor       = document.getElementById('editor');
-const fontSizeEl   = document.getElementById('font-size');
 const statusEl     = document.getElementById('status-text');
 const btnNew       = document.getElementById('btn-new');
 const btnDelete    = document.getElementById('btn-delete');
@@ -29,7 +19,6 @@ const btnMaximize  = document.getElementById('btn-maximize');
 const btnSearch    = document.getElementById('btn-search');
 const tabBar       = document.getElementById('tab-bar');
 const sidebar      = document.getElementById('sidebar');
-const notesList    = document.getElementById('notes-list');
 const searchBar    = document.getElementById('search-bar');
 const searchInput  = document.getElementById('search-input');
 const searchCount  = document.getElementById('search-count');
@@ -67,6 +56,7 @@ const LANG_ALIASES = {
   yaml:       'yaml',     yml:        'yaml',
   ruby:       'ruby',     rb:         'ruby',
   php:        'php',
+  text:       'text',     txt:        'text',
 };
 
 // ── HTML escape ───────────────────────────────────────────────────────────────
@@ -110,8 +100,8 @@ function createCodeBlockHTML(lang, code) {
 const CODE_BLOCK  = 'div.code-block[data-lang]';
 const wiredBlocks = new WeakSet();
 
-/** True for events that come from inside a code block: the editor's own handlers skip those. */
-const inCode = e => !!(e.target.closest && e.target.closest('.code-block'));
+/** True for events that come from inside a code block or media card: the editor's own handlers skip those. */
+const inCode = e => !!(e.target.closest && e.target.closest('.code-block, .media'));
 
 /**
  * Wire up a .code-block element: populate textarea from data-initial-code,
@@ -154,7 +144,6 @@ function setupCodeBlock(wrapper) {
   ta.addEventListener('input', () => {
     rehighlight();
     scheduleSave();
-    scheduleSnap();
   });
 
   ta.addEventListener('keydown', ev => {
@@ -230,38 +219,89 @@ function setupCodeBlock(wrapper) {
 // Browser undo can't reliably bring back a non-editable block, so removals are tracked here.
 // `before` / `after` are the editor's HTML around the removal: they tell when it is next in line
 // for Ctrl+Z / Ctrl+Y, so newer edits are undone first and other notes are never affected.
-let removedBlocks = [];       // [{ block, parent, index, before, after }]
+// Inserted media works the same way in reverse (`inserted`).
+let blockHistory = [];        // [{ block, parent, index, before, after, inserted }]
+
+/** The editor's HTML without what changes on its own: media sizes and captions, hanging indents. */
+const editorHtml = () => editor.innerHTML.replace(/<figure[^>]*data-asset="([^"]*)"[\s\S]*?<\/figure>/g, '<figure $1>')
+  .replace(/ style="(?:--hang:[^"]*)?"/g, '');
+
+function recordBlock(entry) { blockHistory = [...blockHistory, entry].slice(-10); }
 
 function deleteBlock(block) {
   const parent = block.parentNode;
-  const entry  = { block, parent, index: [...parent.childNodes].indexOf(block), before: editor.innerHTML };
+  const entry  = { block, parent, index: [...parent.childNodes].indexOf(block), before: editorHtml() };
   removeBlock(entry);
-  entry.after = editor.innerHTML;
-  removedBlocks = [...removedBlocks, entry].slice(-10);
+  entry.after = editorHtml();
+  recordBlock(entry);
+}
+
+function placeCaret(node, offset) {
+  const rng = document.createRange();
+  rng.setStart(node, offset);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(rng);
 }
 
 function removeBlock({ block, parent, index }) {
   block.remove();
   editor.focus();
-  const rng = document.createRange();
-  rng.setStart(parent, Math.min(index, parent.childNodes.length));
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  sel.addRange(rng);
+  placeCaret(parent, Math.min(index, parent.childNodes.length));
   scheduleSave();
 }
 
-/** Undo / redo a block removal if that is what comes next. Returns true if handled. */
-function stepRemovedBlock(redo) {
-  const html  = editor.innerHTML;
-  const entry = removedBlocks.findLast(r => (redo ? r.before : r.after) === html && r.parent.isConnected);
+/** Undo / redo a block change if that is what comes next. Returns true if handled. */
+function stepBlock(redo) {
+  const html  = editorHtml();
+  const entry = blockHistory.findLast(r => (redo ? r.before : r.after) === html && r.parent.isConnected);
   if (!entry) return false;
-  if (redo) removeBlock(entry);
-  else {
+  if (redo === !!entry.inserted) {
     entry.parent.insertBefore(entry.block, entry.parent.childNodes[entry.index] || null);
     scheduleSave();
-  }
+  } else removeBlock(entry);
   return true;
+}
+
+/** Put a block (media card) at the caret, on a line of its own. Undoable. */
+function insertBlock(el) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !editor.contains(sel.anchorNode)) {
+    editor.focus();
+    placeCaret(editor, editor.childNodes.length);
+  }
+  if (!sel.isCollapsed) document.execCommand('delete');
+  const { startContainer, startOffset } = sel.getRangeAt(0);
+
+  let next;                                        // node the block goes in front of
+  if (startContainer === editor) {
+    next = editor.childNodes[startOffset] || null;
+  } else {
+    let line = startContainer;
+    while (line.parentNode !== editor) line = line.parentNode;
+    const isBlock = /^(DIV|P|H[1-6]|BLOCKQUOTE)$/.test(line.nodeName);
+    if (line.nodeType === Node.TEXT_NODE && startOffset < line.length) {
+      next = startOffset ? line.splitText(startOffset) : line;
+    } else if (isBlock && !line.isContentEditable) {
+      next = line.nextSibling;
+    } else if (isBlock && !line.textContent) {
+      next = line;                                 // empty line: keep it below, to go on writing
+    } else {
+      next = line.nextSibling;
+    }
+  }
+  if (!next) {
+    next = document.createElement('div');
+    next.appendChild(document.createElement('br'));
+    editor.appendChild(next);
+  }
+  const before = editorHtml();
+  editor.insertBefore(el, next);
+  recordBlock({ block: el, parent: editor, index: [...editor.childNodes].indexOf(el), before, after: editorHtml(), inserted: true });
+  editor.focus();
+  if (next.nodeName === 'DIV') placeCaret(next, 0);
+  else placeCaret(editor, [...editor.childNodes].indexOf(next));
+  scheduleSave();
 }
 
 /** Tab / Shift+Tab in a code block. Goes through execCommand, so it is undoable and gets saved. */
@@ -287,6 +327,7 @@ function shiftCode(ta, outdent) {
 /** Called after setting editor.innerHTML — wires up every .code-block found. */
 function initCodeBlocks() {
   editor.querySelectorAll(CODE_BLOCK).forEach(setupCodeBlock);
+  editor.querySelectorAll('figure.media').forEach(setupMedia);
 }
 
 // ── Code block ↔ editor focus helpers ────────────────────────────────────────
@@ -367,48 +408,11 @@ function focusEditorBeforeBlock(block) {
  */
 function ensureTrailingLine() {
   const last = editor.lastChild;
-  if (last && last.nodeType === Node.ELEMENT_NODE && last.classList.contains('code-block')) {
+  if (last && last.nodeType === Node.ELEMENT_NODE && last.matches('.code-block, .media, hr')) {
     const trail = document.createElement('div');
     trail.appendChild(document.createElement('br'));
     editor.appendChild(trail);
   }
-}
-
-// ── Snap code blocks & images to line grid ───────────────────────────────────
-/**
- * Adjust the bottom margin of every code block and image so their total
- * occupied height (offsetHeight + marginTop + marginBottom) is a multiple
- * of the editor's line-height in pixels.  This keeps the repeating ruled-
- * line background aligned with the text that follows.
- */
-function snapToLineGrid() {
-  const root   = document.documentElement;
-  const fs     = parseFloat(getComputedStyle(root).getPropertyValue('--editor-fs'));
-  const lh     = parseFloat(getComputedStyle(root).getPropertyValue('--line-height'));
-  const gridPx = fs * lh;                      // one ruled-line interval
-  if (!gridPx || gridPx < 4) return;           // safety guard
-
-  editor.querySelectorAll(`${CODE_BLOCK}, .note-image`).forEach(el => {
-    // Reset any previous adjustment so measurements are clean
-    el.style.marginBottom = '';
-
-    const cs        = getComputedStyle(el);
-    const mTop      = parseFloat(cs.marginTop)    || 0;
-    const mBot      = parseFloat(cs.marginBottom) || 0;
-    const total     = el.offsetHeight + mTop + mBot;
-    const snapped   = Math.ceil(total / gridPx) * gridPx;
-    const extra     = snapped - total;
-
-    if (extra > 0.5) {                          // avoid sub-pixel noise
-      el.style.marginBottom = (mBot + extra) + 'px';
-    }
-  });
-}
-
-let snapTimer = null;
-function scheduleSnap() {
-  clearTimeout(snapTimer);
-  snapTimer = setTimeout(snapToLineGrid, 60);
 }
 
 // ── Code block trigger ────────────────────────────────────────────────────────
@@ -508,10 +512,7 @@ function tryInsertCodeBlock(e) {
   }
 
   setupCodeBlock(codeBlock);
-  setTimeout(() => {
-    codeBlock.querySelector('.code-textarea').focus();
-    snapToLineGrid();
-  }, 10);
+  codeBlock.querySelector('.code-textarea').focus();     // at once, so fast typing lands in the block
   scheduleSave();
   return true;
 }
@@ -530,11 +531,11 @@ function rgbToHex(value) {
 
 /** Explicit text color on an editor element (<font color> or style="color:"). */
 function elementTextColor(el) {
-  const tag = el.tagName.toLowerCase();
-  if (tag === 'font') return rgbToHex(el.getAttribute('color') || el.style.color);
-  if (tag === 'span') return rgbToHex(el.style.color);
-  return null;
+  return rgbToHex(el.getAttribute('color') || el.style.color);      // coloring bold text puts it on the <b>
 }
+
+// Body text colors of the themes: never stored as a text color (older versions used the third)
+const DEFAULT_COLORS = new Set(['#1f2328', '#e6e6e6', '#faf9f5']);
 
 // Characters that mean formatting on disk but were typed literally ("2 * 3 * 4", "__init__")
 // are saved with a backslash: \*  \__  \~~  \==. Internally each is swapped for a private-use
@@ -548,11 +549,12 @@ const needsEscapes = (text, token) => text.split(token).length > 2;
 /**
  * Walk the editor's DOM and produce the note's plain text:
  *   - **bold**, *italic*, __underline__, ~~strikethrough~~, {#rrggbb|color}, ==color:highlight==
+ *   - "# " / "## " / "### " headings, "> " quotes, --- dividers
+ *   - media cards and images as links to assets/<id> (see media.js)
  *   - ```lang\ncode\n``` fences for code blocks (longer fences if the code itself contains ```)
  *   - line breaks exactly as displayed: <br>, "\n" and <div> boundaries
  */
 function editorToText() {
-  const defaultColor = rgbToHex(getComputedStyle(editor).color);
   const blobs = [];          // code fences and images: inserted at the very end, untouched
   let out       = '';
   let pending   = '';        // literal text not yet added to `out`
@@ -587,6 +589,20 @@ function editorToText() {
     else out += after;
   }
 
+  /** An element whose lines get a prefix on disk (heading, quote). */
+  function prefixed(node, format) {
+    if (open) newline();
+    flush();
+    const saved = out;
+    out = '';
+    node.childNodes.forEach(walk);
+    flush();
+    // a <br> or block at the very end only closes the last line
+    const inner = open ? out : out.replace(/\n$/, '');
+    out = saved + format(inner);
+    newline();
+  }
+
   function walk(node) {
     if (node.nodeType === Node.TEXT_NODE) {
       node.nodeValue.split('\n').forEach((line, i) => {
@@ -600,7 +616,7 @@ function editorToText() {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const color = elementTextColor(node);
-    if (color && color !== defaultColor) {
+    if (color && !DEFAULT_COLORS.has(color)) {
       wrap(`{${color}|`, '}', () => { inColor++; walkElement(node); flush(); inColor--; });
     } else {
       walkElement(node);
@@ -621,7 +637,20 @@ function editorToText() {
       afterCode = true;
       return;
     }
-    if (tag === 'img') { if (node.src) blob(`![img](${node.src})`); return; }
+    if (node.classList.contains('media')) {
+      if (open) newline();
+      blob(mediaToText(node));
+      newline();
+      return;
+    }
+    if (tag === 'img') {
+      if (node.dataset.asset) blob(assetLink(true, node.alt, node.dataset.asset));
+      else if (node.src) blob(`![img](${node.src})`);
+      return;
+    }
+    if (tag === 'hr') { if (open) newline(); out += '---'; newline(); return; }
+    if (/^h[1-3]$/.test(tag)) return prefixed(node, t => '#'.repeat(+tag[1]) + ' ' + t);
+    if (tag === 'blockquote') return prefixed(node, t => t.replace(/^/gm, '> '));
     if (tag === 'br')  { newline(); return; }
     if (tag === 'div' || tag === 'p') {
       if (open) newline();
@@ -636,7 +665,7 @@ function editorToText() {
     if (tag === 'strong' || tag === 'b')  return wrap('**', '**', children);
     if (tag === 'em'     || tag === 'i')  return wrap('*',  '*',  children);
     if (tag === 'u')                      return wrap('__', '__', children);
-    if (tag === 's'      || tag === 'del') return wrap('~~', '~~', children);
+    if (/^(s|del|strike)$/.test(tag))      return wrap('~~', '~~', children);
     children();
   }
 
@@ -645,9 +674,9 @@ function editorToText() {
 
   // Trailing newlines only: keep indentation and an empty list item's marker.
   out = out.replace(/\n+$/, '')
-    .replace(/^( *)• /gm, '$1- ')
-    .replace(/^( *)☐ /gm, '$1- [ ] ')
-    .replace(/^( *)☑ /gm, '$1- [x] ');
+    .replace(/^((?:> )? *)• /gm, '$1- ')
+    .replace(/^((?:> )? *)☐ /gm, '$1- [ ] ')
+    .replace(/^((?:> )? *)☑ /gm, '$1- [x] ');
 
   for (const [token, literal] of Object.entries(LITERALS)) {
     if (needsEscapes(out.replaceAll(literal, token), token)) {
@@ -670,7 +699,7 @@ function editorToText() {
  * createCodeBlockHTML(). Regular text uses the same inline → html rules as
  * before, now extracted into the helper inlineToHtml().
  */
-function inlineToHtml(text, images, escaped) {
+function inlineToHtml(text, images, escaped, afterCode, beforeCode) {
   // Literal markers (\* etc.) → private-use characters, restored at the end
   for (const [token, literal] of Object.entries(LITERALS)) {
     if (!escaped.has(token)) continue;
@@ -681,8 +710,8 @@ function inlineToHtml(text, images, escaped) {
 
   // List markers: "- [ ] " / "- [x] " / "- " at line start → ☐ / ☑ / •
   text = text
-    .replace(/^( *)- \[( |x)\] /gm, (_, ind, c) => ind + (c === 'x' ? '☑' : '☐') + ' ')
-    .replace(/^( *)- /gm, '$1• ');
+    .replace(/^((?:> )? *)- \[( |x)\] /gm, (_, ind, c) => ind + (c === 'x' ? '☑' : '☐') + ' ')
+    .replace(/^((?:> )? *)- /gm, '$1• ');
 
   let html = text
     .replace(/&/g, '&amp;')
@@ -710,22 +739,58 @@ function inlineToHtml(text, images, escaped) {
   for (const [token, literal] of Object.entries(LITERALS)) html = html.replaceAll(literal, token);
   html = html.replaceAll(BRACE_OPEN, '{').replaceAll(BRACE_CLOSE, '}');
 
-  return html.replace(/\x00(\d+)\x00/g, (_, i) => `<img class="note-image" src="${images[i]}">`);
+  return blockLines(html, afterCode, beforeCode)
+    .replace(/[\x00\x01](\d+)[\x00\x01]/g, (_, i) => images[i]);
+}
+
+/**
+ * Every line becomes a block of its own: heading, quote, divider, media card, or a <div>.
+ * Lines that share formatting which starts on one and ends on another stay together in one <div>.
+ * The line break next to a code block belongs to the block, so it is not an empty line.
+ */
+function blockLines(html, afterCode, beforeCode) {
+  const lines = html.split('<br>');
+  if (afterCode && !lines[0]) lines.shift();
+  if (beforeCode && lines.length && !lines[lines.length - 1]) lines.pop();
+  const count = (s, re) => (s.match(re) || []).length;
+  let out = '', group = [], depth = 0;             // depth: elements still open at the end of `group`
+  for (const line of lines) {
+    group.push(line);
+    const lastRow = group.length > 1 && !line.replace(/<[^>]*>/g, '') ? '<br>' : '';   // empty: needs its own <br>
+    depth += count(line, /<\w/g) - count(line, /<\//g);
+    if (depth > 0) continue;
+    const m = group.length === 1 && line.match(/^(#{1,3}|&gt;) (.*)$/);
+    if (m) {
+      const tag = m[1] === '&gt;' ? 'blockquote' : 'h' + m[1].length;
+      out += `<${tag}>${m[2] || '<br>'}</${tag}>`;
+    } else if (group.length === 1 && line === '---')     out += '<hr>';
+    else if (group.length === 1 && /^\x01\d+\x01$/.test(line)) out += line;
+    else out += `<div>${group.join('<br>') + lastRow || '<br>'}</div>`;
+    group = [];
+    depth = 0;
+  }
+  if (group.length) out += `<div>${group.join('<br>')}</div>`;
+  return out;
 }
 
 function textToHtml(text) {
-  text = text.replace(/\x00/g, '');                // reserved for placeholders below
+  text = text.replace(/[\x00\x01]/g, '');          // reserved for placeholders below
 
   // Split on code fences, preserving order. The closing fence is as long as the opening one.
   // (Older versions wrote neighbouring blocks without a line break: "\n``````python\n".)
   const FENCE = /(`{3,})(\w*)\n([\s\S]*?)\n\1(?=[^`]|$|```\w*\n)/g;
   // Only real base64 images: anything else stays visible as plain text.
   const IMAGE = /!\[img\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+)\)/g;
-  const images = [];
+  const images = [];                               // HTML of images and media cards
   const parts  = [];                               // plain text, or { lang, code }
   let lastIndex = 0;
   const addText = t => {
-    if (t) parts.push(t.replace(IMAGE, (_, src) => `\x00${images.push(src) - 1}\x00`));
+    if (!t) return;
+    parts.push(t
+      .replace(MEDIA_LINE, (_, bang, label, id) => `\x01${images.push(createMediaHTML(!!bang, unescapeLabel(label), id)) - 1}\x01`)
+      .replace(MEDIA_INLINE, (_, label, id) =>
+        `\x00${images.push(`<img class="note-image" data-asset="${id}" alt="${escAttr(unescapeLabel(label))}" src="${assetUrl(id)}">`) - 1}\x00`)
+      .replace(IMAGE, (_, src) => `\x00${images.push(`<img class="note-image" src="${src}">`) - 1}\x00`));
   };
   for (const m of text.matchAll(FENCE)) {
     addText(text.slice(lastIndex, m.index));
@@ -736,8 +801,8 @@ function textToHtml(text) {
 
   const plain   = parts.filter(p => typeof p === 'string').join('\n');
   const escaped = new Set(Object.keys(LITERALS).filter(token => needsEscapes(plain, token)));
-  return parts.map(p => typeof p === 'string'
-    ? inlineToHtml(p, images, escaped)
+  return parts.map((p, i) => typeof p === 'string'
+    ? inlineToHtml(p, images, escaped, i > 0, i < parts.length - 1)
     : createCodeBlockHTML(p.lang, p.code)).join('');
 }
 
@@ -755,27 +820,24 @@ function makeFilename() {
   return name;
 }
 
-/** Extract MM/DD date from filename like note_20260506_143022.txt */
-function filenameToDate(filename) {
-  const m = filename.match(/note_\d{4}(\d{2})(\d{2})_/);
-  return m ? `${m[2]}/${m[1]}` : '??/??';
-}
-
 /** One line of a note without its markup, for tab and sidebar labels. */
 function labelText(line) {
   return line
+    .replace(/^#{1,3} |^> /, '')
     .replace(/^\s*(?:- \[[ xX]\] |- |\d+\. )/, '')
+    .replace(MEDIA_ANY, (_, bang, label) => unescapeLabel(label).replace(/\|\d*$/, '') || (bang ? 'Image' : 'File'))
+    .replace(/!\[img\]\([^)]*\)/g, 'Image')
     .replace(/\{#[0-9a-fA-F]{6}\|([^{}]*)\}/g, '$1')
     .replace(/\\(\*|__|~~|==)|\*+|__|~~|`/g, (_, literal) => literal || '')
     .trim();
 }
-const labelLines = text => text.split('\n').filter(l => l.trim() && !l.trim().startsWith('```'));
+const labelLines = text => text.split('\n').filter(l => l.trim() && l.trim() !== '---' && !l.trim().startsWith('```'));
 
 /** First / second non-empty line of a note */
 const firstLine  = text => labelText(labelLines(text)[0] || '(empty)');
 const secondLine = text => labelText(labelLines(text)[1] || '');
 
-let aotOn     = false;        // always-on-top state shown in the status bar
+let aotOn     = false;        // always-on-top state shown on the float button
 let saveError = '';           // shown instead of it until everything is saved again
 
 function flashStatus(msg, ms = 1400) {
@@ -787,11 +849,9 @@ function flashStatus(msg, ms = 1400) {
 
 function renderStatus() {
   clearTimeout(statusTimer);
-  statusEl.textContent = saveError ? `⚠ Not saved: ${saveError}. Retrying…`
-                       : aotOn     ? '● Always on Top' : '○ Floating off';
+  statusTimer = null;
+  statusEl.textContent = saveError ? `⚠ Not saved: ${saveError}. Retrying…` : saveTimer ? 'Saving…' : 'Saved';
   statusEl.classList.toggle('save-error', !!saveError);
-  statusEl.classList.toggle('aot-on',  aotOn);
-  statusEl.classList.toggle('aot-off', !aotOn);
 }
 
 function setSaveError(msg) {
@@ -812,13 +872,12 @@ function describeError({ code, message }) {
 
 function setAotLabel(isOn) {
   aotOn = isOn;
-  renderStatus();
+  document.getElementById('btn-float').classList.toggle('active', isOn);
+  document.getElementById('btn-float').setAttribute('aria-pressed', isOn);
 }
 
-statusEl.addEventListener('click', async () => {
-  const isNowOn = await window.notesAPI.toggleAlwaysOnTop();
-  setAotLabel(isNowOn);
-});
+const toggleFloat = async () => setAotLabel(await window.notesAPI.toggleAlwaysOnTop());
+document.getElementById('btn-float').addEventListener('click', toggleFloat);
 
 // Toggled from the global shortcut (Ctrl+Alt+T) in the main process
 window.notesAPI.onAlwaysOnTopChanged(setAotLabel);
@@ -834,38 +893,7 @@ btnMaximize.addEventListener('click', () => {
 
 btnClose.addEventListener('click', () => window.notesAPI.closeWindow());   // saved by beforeunload
 
-// ── Sidebar ───────────────────────────────────────────────────────────────────
-
-function renderSidebar() {
-  notesList.innerHTML = '';
-
-  if (allNotes.length === 0) {
-    const empty = document.createElement('div');
-    empty.style.cssText = 'padding:14px 12px;font-size:11px;color:#55555a;font-family:var(--font)';
-    empty.textContent = 'No notes yet';
-    notesList.appendChild(empty);
-    return;
-  }
-
-  allNotes.forEach(note => {
-    const item  = document.createElement('div');
-    item.className = 'note-item' + (note.filename === currentFilename ? ' active' : '');
-
-    const title = firstLine(note.content).slice(0, 22);
-    const sub   = secondLine(note.content).slice(0, 24);
-    const date  = filenameToDate(note.filename);
-
-    item.innerHTML = `
-      <div class="note-item-title">
-        ${escHtml(title)} <span class="note-date">(${date})</span>
-      </div>
-      ${sub ? `<div class="note-item-sub">– ${escHtml(sub)}</div>` : ''}
-    `;
-
-    item.addEventListener('click', () => openNote(note.filename));
-    notesList.appendChild(item);
-  });
-}
+// ── Opening notes ────────────────────────────────────────────────────────────
 
 // Where the user was in each note: { filename: { top, caret } }. caret = number of characters
 // before it, or -1 for the end of the note. Kept in localStorage so it survives a restart.
@@ -893,14 +921,16 @@ function rememberView() {
 function restoreView(filename, fallbackCaret) {
   const view = views[filename] || { top: null, caret: fallbackCaret };
   const rng = document.createRange();
-  rng.selectNodeContents(editor);
-  rng.collapse(view.caret !== -1);                 // start, or end of the note
+  const atEnd = view.caret === -1;                 // else the start, or the character counted below
+  const line  = atEnd ? editor.lastChild : editor.firstChild;
+  rng.selectNodeContents(line && /^(DIV|H[1-3]|BLOCKQUOTE)$/.test(line.nodeName) && !line.matches('.code-block') ? line : editor);
+  rng.collapse(!atEnd || !line?.textContent);      // in an empty line: in front of its <br>
   if (view.caret > 0) {
     const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
     let left = view.caret, node;
     while ((node = walker.nextNode())) {
       if (left <= node.length) {
-        if (!node.parentElement.closest('.code-block')) { rng.setStart(node, left); rng.collapse(true); }
+        if (!node.parentElement.closest('.code-block, .media')) { rng.setStart(node, left); rng.collapse(true); }
         break;
       }
       left -= node.length;
@@ -915,19 +945,20 @@ function restoreView(filename, fallbackCaret) {
 /** Show a note (or an empty page, if it has never been saved). Does not save the previous one. */
 function showNote(filename, fallbackCaret = 0) {
   if (searchOpen) closeSearch();
+  stopAudio();
   const note = allNotes.find(n => n.filename === filename);
   currentFilename  = filename;
-  editor.innerHTML = note ? textToHtml(note.content) : '';
+  editor.innerHTML = note && note.content ? textToHtml(note.content) : '<div><br></div>';
   initCodeBlocks();
   ensureTrailingLine();
-  snapToLineGrid();
   resetFormatButtons();
-  removedBlocks = [];
+  blockHistory = [];
   compound = null;
   lastText = editorToText();                       // opening a note is not an edit
   ensureTab(filename);
   renderTabs();
-  if (sidebarOpen) renderSidebar();
+  markActiveNote();
+  renderCount();
   editor.focus();
   restoreView(filename, fallbackCaret);
 }
@@ -935,17 +966,11 @@ function showNote(filename, fallbackCaret = 0) {
 function openNote(filename) {
   if (filename === currentFilename) return;
   rememberView();
-  stageCurrentNote();
+  const relabel = stageCurrentNote();
   showNote(filename);
+  if (relabel) renderSidebar();
   writePending();
 }
-
-btnSidebar.addEventListener('click', () => {
-  sidebarOpen = !sidebarOpen;
-  sidebar.classList.toggle('open', sidebarOpen);
-  btnSidebar.classList.toggle('active', sidebarOpen);
-  if (sidebarOpen) renderSidebar();
-});
 
 // ── Tab bar ──────────────────────────────────────────────────────────────────
 
@@ -961,9 +986,10 @@ function removeTab(filename) {
 
 function renderTabs() {
   tabBar.innerHTML = '';
+  tabBar.classList.toggle('single', openTabs.length < 2);
   openTabs.forEach(tab => {
     const note = allNotes.find(n => n.filename === tab.filename);
-    const label = note ? firstLine(note.content).slice(0, 20) : tab.filename.replace('.txt', '');
+    const label = note ? firstLine(note.content).slice(0, 60) : 'New note';
 
     const el = document.createElement('div');
     el.className = 'tab-item' + (tab.filename === currentFilename ? ' active' : '');
@@ -989,10 +1015,12 @@ function renderTabs() {
 
 function closeTab(filename) {
   const wasCurrent = filename === currentFilename;
-  if (wasCurrent) { rememberView(); stageCurrentNote(); }
+  let relabel = false;
+  if (wasCurrent) { rememberView(); relabel = stageCurrentNote(); }
   removeTab(filename);
   if (wasCurrent) showNote(nextNoteAfter(filename));
   else renderTabs();
+  if (relabel) renderSidebar();
   writePending();
 }
 
@@ -1021,7 +1049,7 @@ function highlightMatches(query) {
   const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       // Skip text nodes that live inside a code block
-      if (node.parentElement && node.parentElement.closest('.code-block')) {
+      if (node.parentElement && node.parentElement.closest('.code-block, .media')) {
         return NodeFilter.FILTER_SKIP;
       }
       return NodeFilter.FILTER_ACCEPT;
@@ -1142,6 +1170,7 @@ document.getElementById('search-close').addEventListener('click', () => closeSea
 /** Copy the editor's text into the note cache if it changed. Returns true if tab / sidebar labels changed. */
 function stageCurrentNote() {
   clearTimeout(saveTimer);
+  saveTimer = null;
   const text = editorToText();
   if (!currentFilename || text === lastText) return false;
   let note = allNotes.find(n => n.filename === currentFilename);
@@ -1151,6 +1180,7 @@ function stageCurrentNote() {
     if (!text) return false;                       // a new note that was never saved and is empty again
     note = { filename: currentFilename, content: '', rev: null };
     allNotes.unshift(note);
+    adoptNewNote(note.filename);
   }
   const old = note.content;
   note.content = text;
@@ -1166,7 +1196,7 @@ function applySaveResult(note, content, result) {
   if (note.content === content) note.dirty = false;   // else: edited again meanwhile, still dirty
   if (result.conflict) {
     allNotes.splice(allNotes.indexOf(note) + 1, 0, normalizeNote(result.conflict));
-    if (sidebarOpen) renderSidebar();
+    renderSidebar();
   }
   return true;
 }
@@ -1208,7 +1238,7 @@ function writePending() {
 function flushCurrentNote() {
   if (stageCurrentNote()) {
     renderTabs();
-    if (sidebarOpen) renderSidebar();
+    renderSidebar();
   }
   return writePending();
 }
@@ -1216,9 +1246,12 @@ function flushCurrentNote() {
 function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    const { wrote, conflict } = await flushCurrentNote();
-    if (wrote && !conflict) flashStatus('Saved');
+    await convertEmbeddedImages();
+    await flushCurrentNote();
+    renderCount();
+    if (!statusTimer) renderStatus();
   }, 400);
+  if (!statusTimer) renderStatus();
 }
 
 editor.addEventListener('input', scheduleSave);
@@ -1280,7 +1313,7 @@ async function refreshFromDisk() {
       removeTab(filename);
       listChanged = true;
     }
-    if (listChanged) { renderTabs(); if (sidebarOpen) renderSidebar(); }
+    if (listChanged) { renderTabs(); renderSidebar(); }
     writePending();
   } catch { /* folder unavailable: keep what is in memory */ }
   finally { refreshing = false; }
@@ -1291,7 +1324,8 @@ async function refreshFromDisk() {
 // strikethrough, paragraphs, lists) but drops the page's own fonts, sizes, colours
 // and backgrounds — those would clash with the app theme (e.g. black text on dark).
 function htmlToNoteHtml(html) {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  // Windows puts a line break between the copied fragment and </body>: not part of the text
+  const doc = new DOMParser().parseFromString(html.replace(/(<!--EndFragment-->)\s+/, '$1'), 'text/html');
   const SKIP   = new Set(['script', 'style', 'head', 'meta', 'link', 'title', 'noscript', 'template',
                           'svg', 'img', 'picture', 'video', 'audio', 'iframe', 'canvas', 'button',
                           'input', 'select', 'textarea']);
@@ -1367,48 +1401,19 @@ function htmlToNoteHtml(html) {
 
 editor.addEventListener('paste', e => {
   if (inCode(e)) return;               // plain-text paste into the code block
-  const items = Array.from(e.clipboardData?.items || []);
-  const imageItem = items.find(it => it.type.startsWith('image/'));
-  if (!imageItem) {
-    const html = e.clipboardData?.getData('text/html');
-    const text = e.clipboardData?.getData('text/plain');
-    if (!html && text == null) return;   // nothing readable: leave it to the browser
-    e.preventDefault();
-    const clean = html ? htmlToNoteHtml(html) : '';
-    if (clean) document.execCommand('insertHTML', false, clean);
-    else document.execCommand('insertText', false, (text || '').replace(/\r\n?/g, '\n'));
-    scheduleSave();
-    return;
-  }
-
+  const files = Array.from(e.clipboardData?.files || []);
+  const html = e.clipboardData?.getData('text/html');
+  const text = e.clipboardData?.getData('text/plain');
+  // Office apps add a picture of the copied text: prefer the text itself
+  if (files.length && !text) { e.preventDefault(); addFiles(files); return; }
+  if (!html && !text) return;            // nothing readable: leave it to the browser
   e.preventDefault();
-  const file = imageItem.getAsFile();
-  if (!file) return;
-
-  const filename = currentFilename;
-  const reader = new FileReader();
-  reader.onerror = () => flashStatus('The image could not be read', 4000);
-  reader.onload = evt => {
-    const src = evt.target.result;
-    if (filename !== currentFilename) {            // another note was opened while the image was loading
-      const note = allNotes.find(n => n.filename === filename && !n.deleted);
-      if (note) {
-        note.content += `${note.content ? '\n' : ''}![img](${src})`;
-        note.dirty = true;
-      } else {
-        allNotes.unshift({ filename, content: `![img](${src})`, mtime: Date.now(), rev: null, dirty: true });
-      }
-      renderTabs();
-      if (sidebarOpen) renderSidebar();
-      writePending();
-      return;
-    }
-    if (document.activeElement !== editor) editor.focus();
-    document.execCommand('insertHTML', false, `<img class="note-image" src="${src}">`);   // undoable
-    scheduleSave();
-    scheduleSnap();
-  };
-  reader.readAsDataURL(file);
+  const clean = html ? htmlToNoteHtml(html) : '';
+  if (clean.includes('<br>')) {                    // one block per line, like the rest of the note
+    document.execCommand('insertHTML', false, clean.split('<br>').map(l => `<div>${l || '<br>'}</div>`).join(''));
+  } else if (clean) document.execCommand('insertHTML', false, clean);
+  else document.execCommand('insertText', false, text.replace(/\r\n?/g, '\n'));
+  scheduleSave();
 });
 
 // ── New note ──────────────────────────────────────────────────────────────────
@@ -1427,7 +1432,7 @@ const confirmOk      = document.getElementById('confirm-ok');
 /** Themed confirm dialog. Resolves true on Delete, false on Cancel / Esc / click outside. */
 function confirmDelete(noteTitle) {
   return new Promise(resolve => {
-    confirmText.textContent = `“${noteTitle}” will be permanently deleted. This can’t be undone.`;
+    confirmText.textContent = `“${noteTitle}” will be moved to the Recycle Bin.`;
     confirmOverlay.classList.add('open');
     confirmOverlay.setAttribute('aria-hidden', 'false');
     confirmCancel.focus();                       // safe default: Enter cancels
@@ -1478,26 +1483,15 @@ btnDelete.addEventListener('click', async () => {
       return;
     }
     allNotes = allNotes.filter(n => n !== note);
+    forgetNote(filename);
   }
   clearTimeout(saveTimer);
+  saveTimer = null;
   removeTab(filename);
   if (currentFilename === filename) showNote(nextNoteAfter(filename));
-  else { renderTabs(); if (sidebarOpen) renderSidebar(); }
+  else renderTabs();
+  renderSidebar();
   flashStatus('Deleted');
-});
-
-// ── Font size ─────────────────────────────────────────────────────────────────
-fontSizeEl.addEventListener('change', () => {
-  const size = parseInt(fontSizeEl.value, 10);
-  if (!isNaN(size) && size >= 8 && size <= 72) {
-    editor.style.fontSize = size + 'px';
-    // Update the CSS variable so ruled lines re-calculate their spacing
-    document.documentElement.style.setProperty('--editor-fs', size + 'px');
-    snapToLineGrid();
-  }
-});
-fontSizeEl.addEventListener('keydown', e => {
-  if (e.key === 'Enter') { fontSizeEl.blur(); editor.focus(); }
 });
 
 // ── Format buttons ────────────────────────────────────────────────────────────
@@ -1505,6 +1499,14 @@ fontSizeEl.addEventListener('keydown', e => {
 // The cursor position never re-engages or disengages a button automatically.
 
 const fmtState = { bold: false, italic: false, underline: false, strikeThrough: false };
+
+/** The heading / quote around the caret, if any. */
+function currentBlock(selector) {
+  const node = window.getSelection().focusNode;
+  const el = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+  const block = el && el.closest(selector);
+  return block && editor.contains(block) && block !== editor ? block : null;
+}
 
 function applyFormat(cmd) {
   editor.focus();
@@ -1526,6 +1528,8 @@ function applyFormat(cmd) {
   }
   fmtState[cmd] = willActivate;
   btn.classList.toggle('active');
+  const name = { bold: 'Bold', italic: 'Italic', underline: 'Underline', strikeThrough: 'Strikethrough' }[cmd];
+  flashStatus(`${name} ${willActivate ? 'on' : 'off'}`);
 }
 
 function resetFormatButtons() {
@@ -1612,13 +1616,9 @@ colorBtn.addEventListener('click', () => {
   const open = !colorPop.classList.contains('open');
   closeColorPopover();
   if (!open) return;
-  const appRect = document.getElementById('app').getBoundingClientRect();
-  const btnRect = colorBtn.getBoundingClientRect();
   colorPop.classList.add('open');
   colorPop.setAttribute('aria-hidden', 'false');
   colorBtn.classList.add('open');
-  const left = btnRect.left - appRect.left + btnRect.width / 2 - colorPop.offsetWidth / 2;
-  colorPop.style.left = Math.max(6, Math.min(left, appRect.width - colorPop.offsetWidth - 6)) + 'px';
 });
 
 colorPop.querySelectorAll('.color-sw').forEach(sw => {
@@ -1647,6 +1647,7 @@ editor.addEventListener('input', e => {
 
   const cmdsToFix = [];
   for (const cmd of Object.keys(fmtState)) {
+    if (cmd === 'bold' && currentBlock('h1, h2, h3')) continue;    // headings are bold by themselves
     if (document.queryCommandState(cmd) !== fmtState[cmd]) {
       cmdsToFix.push(cmd);
     }
@@ -1685,7 +1686,8 @@ editor.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (searchOpen) closeSearch();
     else if (!document.querySelector('#color-popover.open, #context-menu.open')) {
-      editor.blur();
+      e.preventDefault();                          // done: the list keys must not touch the selection
+      statusEl.focus();                            // comes right after the editor in Tab order
       flashStatus('Left the editor · Tab: next control · Shift+Tab: back', 4000);
     }
     return;
@@ -1694,7 +1696,7 @@ editor.addEventListener('keydown', e => {
   // A compound edit (e.g. indenting several lines) is undone / redone in one go
   if (mod && !e.altKey && ['z', 'y'].includes(e.key.toLowerCase())) {
     const redo = e.key.toLowerCase() === 'y' || e.shiftKey;
-    if (stepRemovedBlock(redo) || stepCompound(redo)) { e.preventDefault(); return; }
+    if (stepBlock(redo) || stepCompound(redo)) { e.preventDefault(); return; }
   }
 
   // Code block trigger: /language + Enter or Space
@@ -1799,8 +1801,15 @@ editor.addEventListener('keydown', e => {
         while (adjacent && isVisuallyEmpty(adjacent)) adjacent = adjacent.nextSibling;
       }
 
-      if (adjacent && adjacent.nodeType === Node.ELEMENT_NODE && adjacent.classList.contains('code-block')) {
-        e.preventDefault();
+      if (adjacent && adjacent.nodeType === Node.ELEMENT_NODE) {
+        if (adjacent.classList.contains('code-block')) e.preventDefault();
+        // Media: the first press selects the card, the second removes it
+        if (adjacent.classList.contains('media')) {
+          e.preventDefault();
+          if (adjacent.classList.contains('selected')) deleteBlock(adjacent);
+          else selectMedia(adjacent);
+          return;
+        }
       }
     }
   }
@@ -1840,6 +1849,48 @@ const codeBlockObserver = new MutationObserver(() => {
   initCodeBlocks();
 });
 codeBlockObserver.observe(editor, { childList: true });
+
+// ── Hanging indent ────────────────────────────────────────────────────────────
+// The indent and list marker are characters at the start of the line. When a line wraps, its
+// other rows line up with the text after them: --hang holds their width (see style.css).
+// Measured in em, so it stays right when the text size changes.
+const HANG_RE  = /^[ \u00a0]*(?:(?:[•☐☑]|\d+\.)[ \u00a0])?/;
+const hangPen  = document.createElement('canvas').getContext('2d');
+let hangWidths = {};
+
+function hangLine(line) {
+  if (line.nodeName !== 'DIV' || line.classList.contains('code-block')) return;
+  const prefix = line.querySelector('br, div') || line.textContent.includes('\n') ? '' : line.textContent.match(HANG_RE)[0];
+  const hang = prefix && (hangWidths[prefix] ??= `${(hangPen.measureText(prefix).width / 100).toFixed(3)}em`);
+  if (line.style.getPropertyValue('--hang') === hang) return;
+  if (hang) line.style.setProperty('--hang', hang);
+  else line.style.removeProperty('--hang');
+}
+
+/** Measure again: the note or the typeface changed. */
+function hangAllLines() {
+  hangPen.font = `100px ${getComputedStyle(editor).fontFamily}`;
+  hangWidths = {};
+  for (const line of editor.children) hangLine(line);
+}
+
+function markEmpty() {
+  const only = editor.firstChild;
+  editor.classList.toggle('empty', editor.childNodes.length < 2 && !editor.textContent &&
+    (!only || only.nodeName === 'BR' || (only.nodeName === 'DIV' && !only.querySelector('img'))));
+}
+
+new MutationObserver(records => {
+  const lines = new Set();
+  for (const { target, addedNodes } of records) {
+    for (let node of target === editor ? addedNodes : [target]) {
+      while (node && node.parentNode !== editor) node = node.parentNode;
+      if (node) lines.add(node);
+    }
+  }
+  lines.forEach(hangLine);
+  markEmpty();
+}).observe(editor, { childList: true, characterData: true, subtree: true });
 
 // ── Lists & indentation ───────────────────────────────────────────────────────
 // Lists are plain text lines inside the editor:  "• item", "1. item", "☐ item" / "☑ item",
@@ -1902,22 +1953,22 @@ let compound = null;                              // { before, after, steps }
 let compounding = false;
 
 function asOneEdit(fn) {
-  const before = editor.innerHTML;
+  const before = editorHtml();
   let steps = 0;
   const count = () => { steps++; };
   editor.addEventListener('input', count, true);
   compounding = true;
   try { fn(); }
   finally { compounding = false; editor.removeEventListener('input', count, true); }
-  compound = steps > 1 ? { before, after: editor.innerHTML, steps } : null;
+  compound = steps > 1 ? { before, after: editorHtml(), steps } : null;
 }
 
 /** Undo / redo the last compound edit if that is what comes next. Returns true if handled. */
 function stepCompound(redo) {
-  if (!compound || editor.innerHTML !== (redo ? compound.before : compound.after)) return false;
+  if (!compound || editorHtml() !== (redo ? compound.before : compound.after)) return false;
   const target = redo ? compound.after : compound.before;
   compounding = true;
-  for (let i = 0; i < compound.steps && editor.innerHTML !== target; i++) {
+  for (let i = 0; i < compound.steps && editorHtml() !== target; i++) {
     document.execCommand(redo ? 'redo' : 'undo');
   }
   compounding = false;
@@ -1994,6 +2045,28 @@ function outdentLine() {
   setLineColumn(Math.max(0, before.length - remove));
 }
 
+/** After a numbered item moved to another level: continue the list above it there, or start at 1. */
+function renumberItem() {
+  const { before, after } = lineParts();
+  const m = (before + after).match(/^( *)(\d+)\. /);
+  if (!m) return;
+  let line = caretSel().focusNode;
+  while (line && line.parentNode !== editor) line = line.parentNode;
+  let n = 1;
+  while (line && (line = line.previousSibling)) {
+    const above  = line.textContent.split('\n').pop();
+    const indent = above.match(/^ */)[0].length;
+    if (!above.trim() || indent < m[1].length) break;
+    if (indent > m[1].length) continue;            // a sub-item of the list at this level
+    const num = above.match(/^ *(\d+)\. /);
+    if (num) n = +num[1] + 1;
+    break;
+  }
+  if (n === +m[2]) return;
+  replaceInLine(m[1].length, m[2].length, String(n));
+  setLineColumn(Math.max(0, before.length + String(n).length - m[2].length));
+}
+
 const LIST_KINDS = {
   bullet: { marker: '• ',  is: m => m === '• ' },
   number: { marker: '1. ', is: m => /^\d+\. $/.test(m) },
@@ -2030,7 +2103,7 @@ function previousLineIsList() {
 
 function handleListKeydown(e) {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (e.target.closest && e.target.closest('.code-block')) return;
+  if (inCode(e)) return;
 
   // Ctrl+Shift+8 bullets, +7 numbered, +9 checklist (same as Google Docs)
   if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
@@ -2044,7 +2117,7 @@ function handleListKeydown(e) {
   if (e.key === 'Tab') {
     e.preventDefault();
     if (!sel.isCollapsed) asOneEdit(() => shiftSelectedLines(e.shiftKey));
-    else if (e.shiftKey) outdentLine(); else indentLine();
+    else asOneEdit(() => { if (e.shiftKey) outdentLine(); else indentLine(); renumberItem(); });
     scheduleSave();
     return;
   }
@@ -2096,8 +2169,22 @@ function handleListKeydown(e) {
   }
 
   const lm = (before + after).match(LIST_RE);
+  const start = lm ? lm[0].length : (before + after).match(/^ */)[0].length;    // where the text begins
+  // Shift+Enter: new line, one Tab deeper. Enter in an indented line: new line, same indent.
+  // The indent is real spaces, so it is saved, and a list started there keeps it.
+  const deeper = e.shiftKey && !currentBlock('h1, h2, h3, blockquote');
+  if (e.key === 'Enter' && before.length >= start && (deeper || (start && !lm && !e.shiftKey))) {
+    e.preventDefault();
+    if (!deeper && !(before + after).trim()) replaceInLine(0, start, '');   // Enter on an empty one ends it
+    else asOneEdit(() => {
+      document.execCommand('insertParagraph');
+      document.execCommand('insertText', false, deeper ? (lm ? lm[1] : ' '.repeat(start)) + INDENT : ' '.repeat(start));
+    });
+    scheduleSave();
+    return;
+  }
   if (!lm) return;
-  const markerEnd = lm[0].length;
+  const markerEnd = start;
 
   // Enter: continue the list; Enter on an empty item leaves the list (or outdents)
   if (e.key === 'Enter' && !e.shiftKey && before.length >= markerEnd) {
@@ -2105,7 +2192,7 @@ function handleListKeydown(e) {
     const emptyItem = !(before + after).slice(markerEnd).trim();
     // An empty item leaves the list — except the first "1. " of a numbered list, where Enter should give "2. ".
     if (emptyItem && !(/^\d+\. $/.test(lm[2]) && !previousLineIsList())) {
-      if (lm[1].length) { outdentLine(); }
+      if (lm[1].length) asOneEdit(() => { outdentLine(); renumberItem(); });
       else { replaceInLine(0, markerEnd, ''); }
       scheduleSave();
       return;
@@ -2132,27 +2219,11 @@ function handleListKeydown(e) {
 }
 editor.addEventListener('keydown', handleListKeydown);
 
-// Toolbar buttons: bullet / numbered / checklist on the current line
-document.querySelectorAll('.list-btn').forEach(btn => {
-  btn.addEventListener('mousedown', e => e.preventDefault());   // keep the caret in the editor
-  btn.addEventListener('click', () => {
-    editor.focus();
-    if (!inEditorCaret()) {                                     // no caret yet: start at the end of the note
-      const r = document.createRange();
-      r.selectNodeContents(editor);
-      r.collapse(false);
-      caretSel().removeAllRanges();
-      caretSel().addRange(r);
-    }
-    toggleListMarker(btn.dataset.list);
-  });
-});
-
 // Click a ☐ / ☑ to toggle it
 editor.addEventListener('click', e => {
-  if (!inEditorCaret()) return;
+  if (inCode(e) || !inEditorCaret()) return;       // before lineParts(): it moves the selection
   const sel = caretSel();
-  if (!sel.isCollapsed || e.target.closest('.code-block')) return;
+  if (!sel.isCollapsed) return;
   const { before, after } = lineParts();
   const range = sel.getRangeAt(0).cloneRange();
   const node = range.startContainer, offset = range.startOffset;
@@ -2182,6 +2253,7 @@ async function init() {
   try {
     const loaded = await window.notesAPI.loadAll();        // newest first
     allNotes = loaded.notes.map(normalizeNote);
+    loadMeta(loaded.meta);
     failed   = loaded.failed;
   } catch (err) {
     problem = 'The notes folder could not be opened';
@@ -2190,13 +2262,14 @@ async function init() {
 
   showNote(allNotes.length ? allNotes[0].filename : makeFilename(), -1);
 
+  renderSidebar();
+
   // Always-on-top starts OFF (floating off); reflect whatever the main process reports
   setAotLabel(await window.notesAPI.isAlwaysOnTop());
   if (failed.length) problem = `Could not open ${failed.length === 1 ? failed[0] : failed.length + ' notes'}`;
   if (problem) flashStatus(`⚠ ${problem}`, 10000);
 }
 
-init();
 
 // ── Right-click context menu ──────────────────────────────────────────────────
 (function () {
@@ -2233,7 +2306,7 @@ init();
     });
 
     // Disable highlight buttons when nothing is selected
-    document.querySelectorAll('.ctx-hl-btn').forEach(btn => {
+    document.querySelectorAll('#context-menu .ctx-hl-btn').forEach(btn => {
       btn.disabled = !hasSel;
     });
 

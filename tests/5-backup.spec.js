@@ -1,5 +1,5 @@
-// Area 5: backup and portability. Otter has no export / import command: the workspace IS the
-// Documents\WhiplashNotes folder, so backup = copy the folder, restore = copy it back.
+// Area 5: backup and portability. The workspace is the Documents\WhiplashNotes folder:
+// backup = export or copy the folder, restore = copy it back.
 const { test, expect, text, settle, png } = require('./helpers');
 const fs   = require('fs');
 const path = require('path');
@@ -29,9 +29,8 @@ test('back up, wipe, restore: content, images, dates and order are identical', a
 
   fs.cpSync(backup, ws.notes, { recursive: true, preserveTimestamps: true });
   page = await ws.launch();
-  await page.click('#btn-sidebar');
   await expect(page.locator('.note-item')).toHaveCount(5);
-  await expect(page.locator('.note-date')).toHaveText(['(01/01)', '(02/02)', '(03/03)', '(04/04)', '(05/05)']);
+  await expect(page.locator('.note-date')).toHaveText(['1 Jan 2025', '2 Feb 2025', '3 Mar 2025', '4 Apr 2025', '5 May 2025']);
   for (let i = 0; i < 5; i++) {              // open every note: each must read back unchanged
     await page.locator('.note-item').nth(i).click();
     await expect(page.locator('.note-item').nth(i)).toHaveClass(/active/);
@@ -47,7 +46,6 @@ test('[BUG-28] opening a note without editing it never rewrites the file', async
   ws.seed(A, original, 1);
   ws.seed(B, 'other', 5);
   const page = await ws.launch();
-  await page.click('#btn-sidebar');
   await page.locator('.note-item', { hasText: 'other' }).click();
   await settle(page);
   expect(ws.read(A)).toBe(original);

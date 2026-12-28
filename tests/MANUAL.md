@@ -21,6 +21,8 @@ real notes folder. `BUG-n` = fixed bug; the automated tests with the same id cov
 | 11 | Sleep / resume | Type, close the lid at once, wake up | Text is still there and is saved |
 | 12 | Monitor removed | Put Otter on a second monitor, quit, unplug the monitor, start | The window opens on the remaining screen |
 | 13 | Real IME | Add Japanese (Microsoft IME). In a `- ` list item type `nihon`, Space, Enter | Enter only confirms the word; a second Enter adds an item |
+| 14 | Real drag and paste | Drag a photo, an MP3 and a PDF from Explorer into a note; paste a screenshot (Win+Shift+S, Ctrl+V) | A card appears for each; the audio is audible; Preview shows the PDF |
+| 15 | Delete and restore | Delete a test note, open the Recycle Bin, choose Restore, click back into Otter | The note is in the Recycle Bin and reappears in Otter after restoring |
 
 Lock a note for step 8 (replace the file name):
 
