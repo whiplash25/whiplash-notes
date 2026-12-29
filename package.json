@@ -31,6 +31,7 @@
       "index.html",
       "style.css",
       "renderer.js",
+      "markdown.js",
       "media.js",
       "ui.js",
       "icon.ico",
