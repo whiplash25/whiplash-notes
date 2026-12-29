@@ -603,7 +603,8 @@ function updatePopover() {
   const r = sel.getRangeAt(0).getBoundingClientRect();
   popover.classList.add('open');
   popover.querySelectorAll('.fmt-btn').forEach(b => b.classList.toggle('on', document.queryCommandState(b.dataset.cmd)));
-  popover.querySelectorAll('.block-btn').forEach(b => b.classList.toggle('on', !!currentBlock(b.dataset.block)));
+  popover.querySelectorAll('[data-block]').forEach(b => b.classList.toggle('on', !!currentBlock(b.dataset.block)));
+  $('btn-code').classList.toggle('on', !!(inlineCodeAt(sel.anchorNode) || inlineCodeAt(sel.focusNode)));
   const area = canvas.getBoundingClientRect(), w = popover.offsetWidth, ht = popover.offsetHeight;
   const top  = r.top - ht - 8 > area.top + 44 ? r.top - ht - 8 : Math.min(r.bottom + 8, area.bottom - ht - 8);
   popover.style.left = Math.max(area.left + 8, Math.min(r.left + r.width / 2 - w / 2, area.right - w - 8)) + 'px';
@@ -613,16 +614,19 @@ document.addEventListener('mousedown', e => { if (!popover.contains(e.target)) {
 document.addEventListener('mouseup', () => { mouseDown = false; setTimeout(updatePopover); });
 document.addEventListener('selectionchange', () => { if (!mouseDown) updatePopover(); });
 editor.addEventListener('scroll', hidePopover);
-popover.querySelectorAll('.block-btn').forEach(btn => {
+$('btn-code').addEventListener('mousedown', e => e.preventDefault());
+$('btn-code').addEventListener('click', () => { toggleInlineCode(); updatePopover(); });
+popover.querySelectorAll('[data-block]').forEach(btn => {
   btn.addEventListener('mousedown', e => e.preventDefault());  // keep the selection
   btn.addEventListener('click', () => { editor.focus(); toggleBlock(btn.dataset.block); updatePopover(); });
 });
 popover.querySelectorAll('.fmt-btn').forEach(btn => btn.addEventListener('click', updatePopover));
 
 // ── Markdown while typing ─────────────────────────────────────────────────────
-// "# " "## " "### " "> " at the start of a line, --- + Enter, **bold**, *italic*, ~~strike~~.
+// "# " "## " "### " "> " at the start of a line, --- + Enter, **bold**, *italic*, ~~strike~~, `code`.
 // (List markers are handled in renderer.js.)
 const INLINE = [
+  { key: '`', cmd: 'code',          re: /(?<!`)`(?=\S)([^`]*[^`\s])$/,         mark: 1 },
   { key: '*', cmd: 'bold',          re: /\*\*(?=\S)([^*]*[^*\s])\*$/,          mark: 2 },
   { key: '*', cmd: 'italic',        re: /(?<!\*)\*(?=[^\s*])([^*]*[^*\s])$/,   mark: 1 },
   { key: '~', cmd: 'strikeThrough', re: /~~(?=\S)([^~]*[^~\s])~$/,             mark: 2 },
@@ -631,7 +635,7 @@ const INLINE = [
 editor.addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || inCode(e) ||
       e.ctrlKey || e.metaKey || e.altKey || !inEditorCaret() || !caretSel().isCollapsed) return;
-  if (![' ', 'Enter', 'Backspace', '*', '~'].includes(e.key)) return;
+  if (![' ', 'Enter', 'Backspace', '*', '~', '`'].includes(e.key)) return;
   const { before, after } = lineParts();
 
   if (e.key === ' ') {
@@ -657,18 +661,23 @@ editor.addEventListener('keydown', e => {
     e.preventDefault();
     document.execCommand('formatBlock', false, 'div');
     scheduleSave();
-  } else {
+  } else if (!inlineCodeAt(caretSel().focusNode)) {   // marks are ordinary characters in code
     for (const { key, cmd, re, mark } of INLINE) {
       const m = key === e.key && before.match(re);
       if (!m) continue;
+      if (key !== '`' && /(?<!`)`(?=\S)[^`]*$/.test(before)) return;      // inside `code that is being typed
       e.preventDefault();
       asOneEdit(() => {
-        moveCaret(-m[0].length, true);
-        document.execCommand('insertText', false, m[1]);
-        moveCaret(-m[1].length, true);
-        document.execCommand(cmd);
+        // Only the marks are removed, so formatting inside (`code`, *italic*) stays
+        if (mark > 1) { moveCaret(1 - mark, true); document.execCommand('delete'); }
+        moveCaret(-m[1].length);
+        moveCaret(-mark, true);
+        document.execCommand('delete');
+        moveCaret(m[1].length, true);
+        if (cmd === 'code') wrapInlineCode();
+        else document.execCommand(cmd);
         caretSel().collapseToEnd();
-      });
+      }, before.length);
       scheduleSave();
       return;
     }

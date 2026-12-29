@@ -64,6 +64,7 @@
   --sans:        'Nunito', 'Segoe UI', system-ui, sans-serif;
   --prose:       var(--serif);  /* the notes: one of --serif, --sans, --mono */
   --mono:        'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  --inline-code: var(--mono);
   --editor-fs:   16px;
   --ease:        150ms ease;
   color-scheme:  light;
@@ -271,6 +272,15 @@ span.user-highlight { border-radius: 3px; padding: 1px 3px; margin: 0 -1px; colo
 :root[data-theme="light"] #editor :is(font[color], [style*="color:"]:not([style*="background"])) { filter: brightness(0.66) saturate(1.25); }
 
 /* ── Code blocks ─────────────────────────────────────────────────────────────  */
+#editor :is(code, font[face="inline-code"], span[style*="--inline-code"]):not(.code-block *) {      /* INLINE_CODE in renderer.js */
+  padding: 0.12em 0.36em; border-radius: 5px; background: var(--code-bg); color: var(--code-text);
+  font-family: var(--inline-code); font-size: 0.88em; box-shadow: inset 0 0 0 1px var(--hairline);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+/* The browser's own style="color: var(…)" is no text color; colored code keeps its color */
+#editor [style*="color: var("]:not([style*="color: rgb"], [color]) { filter: none !important; }
+#editor :is(font[color], [style*="color: rgb"]) :is(code, font[face="inline-code"], span[style*="--inline-code"]):not(.code-block *),
+#editor :is(code, font[face="inline-code"]):is([color], [style*="color: rgb"]):not(.code-block *) { background: none; color: inherit; }
 div.code-block {
   margin: 14px 0; border-radius: 10px; overflow: hidden;
   background: var(--code-bg); font-family: var(--mono); user-select: none;
@@ -289,7 +299,7 @@ div.code-block:has(+ br) { margin-bottom: 0; }      /* that <br> already shows a
 .code-block-body { position: relative; min-height: 44px; overflow: auto hidden; }
 .code-pre { margin: 0; padding: 4px 16px 14px; overflow: visible; min-height: 44px; pointer-events: none; }
 .code-pre code, .code-textarea { font: 13px/1.6 var(--mono); white-space: pre; tab-size: 4; }
-.code-pre, .code-pre code { display: block; background: transparent; color: var(--code-text); }
+div.code-block :is(.code-pre, .code-pre code) { display: block; background: transparent; color: var(--code-text); }   /* over the Prism theme */
 .code-textarea {
   position: absolute; inset: 0; width: 100%; height: 100%; padding: 4px 16px 14px;
   background: transparent; border: none; outline: none; resize: none; overflow: hidden;

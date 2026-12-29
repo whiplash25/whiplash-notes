@@ -224,7 +224,7 @@ let blockHistory = [];        // [{ block, parent, index, before, after, inserte
 
 /** The editor's HTML without what changes on its own: media sizes and captions, hanging indents. */
 const editorHtml = () => editor.innerHTML.replace(/<figure[^>]*data-asset="([^"]*)"[\s\S]*?<\/figure>/g, '<figure $1>')
-  .replace(/ style="(?:--hang:[^"]*)?"/g, '');
+  .replace(/ style="(?:(?:--hang|height|min-height):[^"]*)?"/g, '');
 
 function recordBlock(entry) { blockHistory = [...blockHistory, entry].slice(-10); }
 
@@ -254,8 +254,10 @@ function removeBlock({ block, parent, index }) {
 /** Undo / redo a block change if that is what comes next. Returns true if handled. */
 function stepBlock(redo) {
   const html  = editorHtml();
-  const entry = blockHistory.findLast(r => (redo ? r.before : r.after) === html && r.parent.isConnected);
+  const entry = blockHistory.findLast(r => (redo ? r.before : r.after) === html && r.parent.isConnected &&
+    (!r.file || r.file === currentFilename));
   if (!entry) return false;
+  if (entry.added) { swapPaste(entry, redo); return true; }      // pasted Markdown (markdown.js)
   if (redo === !!entry.inserted) {
     entry.parent.insertBefore(entry.block, entry.parent.childNodes[entry.index] || null);
     scheduleSave();
@@ -538,17 +540,22 @@ function elementTextColor(el) {
 const DEFAULT_COLORS = new Set(['#1f2328', '#e6e6e6', '#faf9f5']);
 
 // Characters that mean formatting on disk but were typed literally ("2 * 3 * 4", "__init__")
-// are saved with a backslash: \*  \__  \~~  \==. Internally each is swapped for a private-use
+// are saved with a backslash: \*  \__  \~~  \==  \`. Internally each is swapped for a private-use
 // character so the markup rules never see it. A marker that occurs only once in the note can't
 // pair up with anything and stays as typed; loading applies the same rule (needsEscapes).
-const LITERALS = { '*': '\uE000', '__': '\uE001', '~~': '\uE002', '==': '\uE003' };
+const LITERALS = { '*': '\uE000', '__': '\uE001', '~~': '\uE002', '==': '\uE003', '`': '\uE006' };
 const BRACE_OPEN = '\uE004', BRACE_CLOSE = '\uE005';
 const COLOR_OPEN = /\{(?=#[0-9a-fA-F]{6}\|)/g;
+// Loaded notes have <code>; the browser's own editing makes the other two (it can only undo
+// what it made itself, and it writes styles out when it moves text between lines).
+const INLINE_CODE = 'code, font[face="inline-code"], span[style*="--inline-code"]';
+const SPAN_RE = /(?<!`)`([^`\n\x00\x01]+)`(?!`)/g;      // `inline code`
 const needsEscapes = (text, token) => text.split(token).length > 2;
 
 /**
  * Walk the editor's DOM and produce the note's plain text:
  *   - **bold**, *italic*, __underline__, ~~strikethrough~~, {#rrggbb|color}, ==color:highlight==
+ *   - `inline code`
  *   - "# " / "## " / "### " headings, "> " quotes, --- dividers
  *   - media cards and images as links to assets/<id> (see media.js)
  *   - ```lang\ncode\n``` fences for code blocks (longer fences if the code itself contains ```)
@@ -561,13 +568,20 @@ function editorToText() {
   let open      = false;     // the current line has content, so a new block starts on the next one
   let afterCode = false;     // the current line is a code block: nothing may follow on it
   let inColor   = 0;
+  let inSpan    = false;     // inside inline code: every piece of its text goes between backticks
+  let spanEnd   = -1;        // where the last such piece ended in `out`
 
   function flush() {
     if (!pending) return;
     let t = pending.replace(/\u00a0/g, ' ');       // editors sometimes insert non-breaking spaces
     for (const [token, literal] of Object.entries(LITERALS)) t = t.replaceAll(token, literal);
     t = inColor ? t.replace(/\{/g, BRACE_OPEN).replace(/\}/g, BRACE_CLOSE) : t.replace(COLOR_OPEN, BRACE_OPEN);
+    if (inSpan) {
+      if (spanEnd === out.length) out = out.slice(0, -1); else out += '`';     // goes on with the piece before
+      t += '`';
+    }
     out += t;
+    if (inSpan) spanEnd = out.length;
     pending = '';
   }
   function newline() { flush(); out += '\n'; open = afterCode = false; }
@@ -595,11 +609,13 @@ function editorToText() {
     flush();
     const saved = out;
     out = '';
+    spanEnd = -1;
     node.childNodes.forEach(walk);
     flush();
     // a <br> or block at the very end only closes the last line
     const inner = open ? out : out.replace(/\n$/, '');
     out = saved + format(inner);
+    spanEnd = -1;
     newline();
   }
 
@@ -665,6 +681,16 @@ function editorToText() {
     if (tag === 'strong' || tag === 'b')  return wrap('**', '**', children);
     if (tag === 'em'     || tag === 'i')  return wrap('*',  '*',  children);
     if (tag === 'u')                      return wrap('__', '__', children);
+    if (node.matches(INLINE_CODE)) {
+      flush();
+      if (afterCode) newline();
+      const outer = inSpan;
+      inSpan = true;
+      children();
+      flush();
+      inSpan = outer;
+      return;
+    }
     if (/^(s|del|strike)$/.test(tag))      return wrap('~~', '~~', children);
     children();
   }
@@ -681,8 +707,12 @@ function editorToText() {
   for (const [token, literal] of Object.entries(LITERALS)) {
     if (needsEscapes(out.replaceAll(literal, token), token)) {
       // A real backslash in front of a marker is doubled, so it isn't read as an escape.
-      out = out.replace(new RegExp(`\\\\+(?=${escapeRegex(token)}|${literal})`, 'g'), m => m + m);
-      out = out.replaceAll(literal, '\\' + token);
+      const escape = t => t.replace(new RegExp(`\\\\+(?=${escapeRegex(token)}|${literal})`, 'g'), m => m + m)
+        .replaceAll(literal, '\\' + token);
+      // Backticks only pair up within a line, one to one: most typed ones can stay as they are
+      const clear = t => !t.includes('\\`') && String(t.match(SPAN_RE)) === String(t.replaceAll(literal, '`').match(SPAN_RE));
+      out = token !== '`' ? escape(out)
+        : out.split('\n').map(l => clear(l.replaceAll('\\' + literal, '\\`')) ? l.replaceAll(literal, '`') : escape(l)).join('\n');
     } else {
       out = out.replaceAll(literal, token);
     }
@@ -708,6 +738,12 @@ function inlineToHtml(text, images, escaped, afterCode, beforeCode) {
   }
   text = text.replace(/\\\{(?=#[0-9a-fA-F]{6}\|)/g, BRACE_OPEN);
 
+  // Nothing inside `inline code` is formatting
+  text = text.replace(SPAN_RE, (_, code) => {
+    for (const [token, literal] of Object.entries(LITERALS)) code = code.replaceAll(token, literal);
+    return '`' + code.replace(COLOR_OPEN, BRACE_OPEN) + '`';
+  });
+
   // List markers: "- [ ] " / "- [x] " / "- " at line start → ☐ / ☑ / •
   text = text
     .replace(/^((?:> )? *)- \[( |x)\] /gm, (_, ind, c) => ind + (c === 'x' ? '☑' : '☐') + ' ')
@@ -716,7 +752,8 @@ function inlineToHtml(text, images, escaped, afterCode, beforeCode) {
   let html = text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(SPAN_RE, '<code>$1</code>');
 
   // Markdown → HTML (order matters: ** before *)
   // Text color {#rrggbb|text}. Innermost first, so nested colors resolve correctly.
@@ -828,7 +865,7 @@ function labelText(line) {
     .replace(MEDIA_ANY, (_, bang, label) => unescapeLabel(label).replace(/\|\d*$/, '') || (bang ? 'Image' : 'File'))
     .replace(/!\[img\]\([^)]*\)/g, 'Image')
     .replace(/\{#[0-9a-fA-F]{6}\|([^{}]*)\}/g, '$1')
-    .replace(/\\(\*|__|~~|==)|\*+|__|~~|`/g, (_, literal) => literal || '')
+    .replace(/\\(\*|__|~~|==|`)|\*+|__|~~|`/g, (_, literal) => literal || '')
     .trim();
 }
 const labelLines = text => text.split('\n').filter(l => l.trim() && l.trim() !== '---' && !l.trim().startsWith('```'));
@@ -1341,6 +1378,7 @@ function htmlToNoteHtml(html) {
   function emitText(text, f) {
     if (!text) return;
     let h = esc(text);
+    if (f.c) h = `<code>${h}</code>`;
     if (f.s) h = `<s>${h}</s>`;
     if (f.u) h = `<u>${h}</u>`;
     if (f.i) h = `<em>${h}</em>`;
@@ -1377,6 +1415,7 @@ function htmlToNoteHtml(html) {
          weight === 'bold' || weight === 'bolder' || +weight >= 600,
       i: f.i || tag === 'i' || tag === 'em' || st.fontStyle === 'italic',
       u: f.u || tag === 'u' || deco.includes('underline'),
+      c: f.c || (!pre && (/^(code|kbd|samp|tt)$/.test(tag) || node.matches(INLINE_CODE))),
       s: f.s || /^(s|strike|del)$/.test(tag) || deco.includes('line-through'),
     };
 
@@ -1399,15 +1438,21 @@ function htmlToNoteHtml(html) {
   return out.join('').replace(/ +<br>/g, '<br>');
 }
 
+let plainPaste = false;                 // Ctrl+Shift+V: the text exactly as it is
+window.addEventListener('keydown', e => {
+  plainPaste = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v';
+}, true);
+
 editor.addEventListener('paste', e => {
   if (inCode(e)) return;               // plain-text paste into the code block
   const files = Array.from(e.clipboardData?.files || []);
-  const html = e.clipboardData?.getData('text/html');
+  const html = plainPaste ? '' : e.clipboardData?.getData('text/html');
   const text = e.clipboardData?.getData('text/plain');
   // Office apps add a picture of the copied text: prefer the text itself
   if (files.length && !text) { e.preventDefault(); addFiles(files); return; }
   if (!html && !text) return;            // nothing readable: leave it to the browser
   e.preventDefault();
+  if (!plainPaste && isMarkdownPaste(text, html, e.clipboardData.getData('vscode-editor-data'))) return pasteMarkdown(text);
   const clean = html ? htmlToNoteHtml(html) : '';
   if (clean.includes('<br>')) {                    // one block per line, like the rest of the note
     document.execCommand('insertHTML', false, clean.split('<br>').map(l => `<div>${l || '<br>'}</div>`).join(''));
@@ -1674,6 +1719,75 @@ editor.addEventListener('input', e => {
   sel.collapseToEnd();
 });
 
+// ── Inline code ───────────────────────────────────────────────────────────────
+/** The inline code element around a node, if any. */
+function inlineCodeAt(node) {
+  const el   = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+  const code = el && el.closest(INLINE_CODE);
+  return code && editor.contains(code) && !code.closest('.code-block') ? code : null;
+}
+
+/** Take the selected text out of inline code, keeping its other formatting. */
+function clearInlineCode() {
+  const on = Object.keys(fmtState).filter(cmd => document.queryCommandState(cmd) &&
+    !(cmd === 'bold' && currentBlock('h1, h2, h3')));
+  const color = [...editor.querySelectorAll('[color], [style*="color"]')].findLast(el =>
+    el.contains(window.getSelection().focusNode) && el !== editor && elementTextColor(el));
+  const value = color && elementTextColor(color);
+  document.execCommand('removeFormat');
+  on.forEach(cmd => { if (!document.queryCommandState(cmd)) document.execCommand(cmd); });
+  if (value) execForeColor(value);
+}
+
+/** The selected text (part of one line) becomes inline code; its other formatting stays. */
+function wrapInlineCode() { document.execCommand('fontName', false, 'inline-code'); }
+
+/** Ctrl+E: selected text ↔ inline code. Without a selection: the code around the caret becomes text. */
+function toggleInlineCode() {
+  editor.focus();
+  const sel = caretSel();
+  if (!inEditorCaret()) return;
+  const code = inlineCodeAt(sel.anchorNode) || inlineCodeAt(sel.focusNode);
+  if (code) {
+    asOneEdit(() => { sel.selectAllChildren(code); clearInlineCode(); });
+  } else {
+    const text = sel.toString();
+    if (!text.trim()) return flashStatus('Select the text first');
+    if (text.includes('\n')) return flashStatus('Inline code fits on one line. For more, type /code', 3000);
+    asOneEdit(() => {
+      if (/\S[ \u00a0]$/.test(text)) {                // a double-click also selects the space
+        const { startContainer, startOffset } = sel.getRangeAt(0);
+        sel.collapseToEnd();
+        sel.modify('move', 'backward', 'character');
+        sel.setBaseAndExtent(startContainer, startOffset, sel.focusNode, sel.focusOffset);
+      }
+      wrapInlineCode();
+    });
+  }
+  scheduleSave();
+}
+
+// Typing right after inline code continues as normal text, also on a new line.
+// Unless something was just deleted there: then the code itself is being edited.
+let fixingCode = false;
+editor.addEventListener('mousedown', () => { fixingCode = false; });
+editor.addEventListener('keydown', e => { if (/^(Arrow|Home|End|Page|Enter)/.test(e.key)) fixingCode = false; });
+editor.addEventListener('input', e => {
+  if (inCode(e)) return;
+  const sel  = caretSel();
+  const code = sel.isCollapsed && inlineCodeAt(sel.focusNode);
+  if (/^delete/.test(e.inputType)) { fixingCode = !!code; return; }
+  if (!code || fixingCode || e.inputType !== 'insertText' || !e.data) return;
+  const { focusNode: node, focusOffset: offset } = sel;
+  const rest = document.createRange();
+  rest.selectNodeContents(code);
+  rest.setStart(node, offset);
+  if (node.nodeType !== Node.TEXT_NODE || offset < e.data.length || rest.toString()) return;
+  sel.setBaseAndExtent(node, offset - e.data.length, node, offset);
+  clearInlineCode();
+  sel.collapseToEnd();
+});
+
 // ── Keyboard shortcuts ────────────────────────────────────────────────────────
 editor.addEventListener('keydown', e => {
   if (e.isComposing || e.keyCode === 229) return;    // the key belongs to the IME
@@ -1819,6 +1933,7 @@ editor.addEventListener('keydown', e => {
       case 'b': e.preventDefault(); applyFormat('bold');      break;
       case 'i': e.preventDefault(); applyFormat('italic');    break;
       case 'u': e.preventDefault(); applyFormat('underline'); break;
+      case 'e': e.preventDefault(); toggleInlineCode();       break;
       case 'f': e.preventDefault(); openSearch();             break;
     }
   }
@@ -1952,7 +2067,8 @@ function inEditorCaret() {
 let compound = null;                              // { before, after, steps }
 let compounding = false;
 
-function asOneEdit(fn) {
+/** `column`: where in its line the caret goes after undoing (default: wherever the browser puts it). */
+function asOneEdit(fn, column) {
   const before = editorHtml();
   let steps = 0;
   const count = () => { steps++; };
@@ -1960,7 +2076,7 @@ function asOneEdit(fn) {
   compounding = true;
   try { fn(); }
   finally { compounding = false; editor.removeEventListener('input', count, true); }
-  compound = steps > 1 ? { before, after: editorHtml(), steps } : null;
+  compound = steps > 1 ? { before, after: editorHtml(), steps, column } : null;
 }
 
 /** Undo / redo the last compound edit if that is what comes next. Returns true if handled. */
@@ -1972,6 +2088,10 @@ function stepCompound(redo) {
     document.execCommand(redo ? 'redo' : 'undo');
   }
   compounding = false;
+  if (!redo && compound.column !== undefined) {
+    caretSel().collapseToEnd();
+    setLineColumn(compound.column);
+  }
   return true;
 }
 editor.addEventListener('input', e => {
@@ -2101,6 +2221,16 @@ function previousLineIsList() {
   return LIST_RE.test(t.slice(0, Math.max(0, t.length - col)).replace(/\n+$/, ''));
 }
 
+/** New line that starts with an indent or list marker. */
+function startLine(prefix) {
+  document.execCommand('insertParagraph');
+  document.execCommand('insertText', false, prefix);
+  if (!inlineCodeAt(caretSel().focusNode)) return;
+  moveCaret(-prefix.length, true);                // Enter in or after inline code: the marker isn't code
+  clearInlineCode();
+  caretSel().collapseToEnd();
+}
+
 function handleListKeydown(e) {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (inCode(e)) return;
@@ -2147,8 +2277,7 @@ function handleListKeydown(e) {
   if (numStart) {
     e.preventDefault();
     replaceInLine(numStart[1].length, numStart[2].length + 1, numStart[2] + '. ');
-    document.execCommand('insertParagraph');
-    document.execCommand('insertText', false, numStart[1] + (parseInt(numStart[2], 10) + 1) + '. ');
+    startLine(numStart[1] + (parseInt(numStart[2], 10) + 1) + '. ');
     scheduleSave();
     return;
   }
@@ -2177,8 +2306,7 @@ function handleListKeydown(e) {
     e.preventDefault();
     if (!deeper && !(before + after).trim()) replaceInLine(0, start, '');   // Enter on an empty one ends it
     else asOneEdit(() => {
-      document.execCommand('insertParagraph');
-      document.execCommand('insertText', false, deeper ? (lm ? lm[1] : ' '.repeat(start)) + INDENT : ' '.repeat(start));
+      startLine(deeper ? (lm ? lm[1] : ' '.repeat(start)) + INDENT : ' '.repeat(start));
     });
     scheduleSave();
     return;
@@ -2201,8 +2329,7 @@ function handleListKeydown(e) {
     const next = /^\d+\. $/.test(marker) ? `${parseInt(marker, 10) + 1}. `
                : marker === '• ' ? '• ' : '☐ ';
     asOneEdit(() => {
-      document.execCommand('insertParagraph');
-      document.execCommand('insertText', false, lm[1] + next);
+      startLine(lm[1] + next);
       if (/^\d/.test(next)) renumberBelow(lm[1].length, parseInt(next, 10));
     });
     scheduleSave();
@@ -2368,6 +2495,7 @@ async function init() {
     editor.focus();
     try {
       const text = await navigator.clipboard.readText();
+      if (isMarkdownPaste(text)) return pasteMarkdown(text);
       document.execCommand('insertText', false, text);
       scheduleSave();
     } catch {

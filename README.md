@@ -18,8 +18,9 @@ Grab the latest `.exe` from the [Releases](../../releases) page. No installation
 - **Light and dark** — warm, low-glare themes that follow Windows, or the one you pick.
 - **Command palette** — `Ctrl+K` searches every note and runs commands.
 - **`/` menu** — type `/` for headings, checklists, quotes, dividers, code blocks (`/python`, `/js` …), images, audio and files.
-- **Live Markdown** — `# `, `> `, `---`, `**bold**`, `*italic*` and `~~strike~~` are formatted as you type.
-- **Rich text formatting** — select text for the formatting popover, or press `Ctrl+B / I / U`.
+- **Live Markdown** — `# `, `> `, `---`, `**bold**`, `*italic*` and `~~strike~~` and `` `code` `` are formatted as you type.
+- **Smart paste** — paste Markdown (from a file, ChatGPT, GitHub …) and it becomes headings, lists, checklists, quotes and code blocks. `Ctrl+Z` undoes it; `Ctrl+Shift+V` pastes the plain text.
+- **Rich text formatting** — select text for the formatting popover, or press `Ctrl+B / I / U`, or `Ctrl+E` for inline code.
 - **Images, audio and files** — paste, drag in, or use `/image`, `/audio`, `/file`. Images resize, take a caption and zoom; audio plays at 1x, 1.5x or 2x; PDFs open in a preview window.
 - **Lists & indentation** — type `- ` for a bullet list, `1. ` for a numbered list, or `[] ` for a checklist (click a box to tick it). `Enter` continues the list, `Enter` on an empty item ends it, `Tab` / `Shift+Tab` indent / outdent by 8 spaces, `Shift+Enter` starts a new line one indent deeper. Shortcuts: `Ctrl+Shift+8` bullets, `Ctrl+Shift+7` numbered, `Ctrl+Shift+9` checklist (also in the right-click menu). Saved as plain Markdown (`- item`, `- [ ] task`).
 - **Three typefaces** — Serif, Sans or Mono for your notes: the `Aa` button in the sidebar, or `Ctrl+K`.
